@@ -859,6 +859,9 @@ decoder to clamp the picture to 16-235 wherever it adds grain. Harmless on a
 limited-range film; on a full-range phone clip it crushed the shadows and clipped
 the highlights. The patch clips only when the stream is limited range.
 
+Upstream has merged the range fix (rust-av/grav1synth#47); the header fix (#44)
+is still open, and neither is released, so the patch stays whole.
+
 A grav1synth from plain `cargo install` still works for limited-range sources at
 any other size, but `run` refuses it: it has no `--version`, which the patch adds,
 so there is no telling it from the broken build. `tools.versions = "warn"` lets it
