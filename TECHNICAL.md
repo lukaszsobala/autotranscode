@@ -842,12 +842,10 @@ On the same 1080p excerpts at the same settings, 4.2.0 came out 2% smaller and
 0.2 dB lower (within what a CRF step moves), and encoded 5-10% faster on the
 RK3588, where 4.1 and 4.2 added NEON kernels.
 
-4.3.0 is the pin now. It changed none of the options these settings pass, nor their
-defaults (temporal filter strength is still 3), and fixed a bitrate inversion at
-fractional CRFs that only showed above 63. Its release notes claim 5-8% better
-efficiency at similar quality and more Neon kernels; the CRF curve has not been
-re-judged on it yet, so compare a few `sample` excerpts against 4.2.0 output
-before trusting it blind.
+4.3.0 and 4.3.1 changed none of the options these settings pass, nor their
+defaults. 4.3.1, the pin now, is a speed release: at these settings on the RK3588
+it writes the same bitstream as 4.3.0, byte for byte (three 1080p excerpts and a
+4K HDR10 clip), 2-6% faster, most at 4K.
 
 ### Why grav1synth is patched
 

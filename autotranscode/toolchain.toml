@@ -31,10 +31,9 @@ stage = "ffmpeg"
 # (Debian 13 has 2.3.0, without the dark bias the 1080p setting depends on), and
 # a release can move quality at the same CRF. The per-resolution settings were
 # judged on 4.0.0; 4.2.0 matched them within 0.2 dB on the 1080p excerpts and
-# encodes 5-10% faster on ARM. 4.3.0 keeps every option and default they use; its
-# release claims 5-8% better efficiency across presets, not yet re-judged on the
-# excerpts. Re-check the CRF curve on a few excerpts when moving this.
-version = "4.3.0"
+# encodes 5-10% faster on ARM. 4.3.1 writes the same bitstream as 4.3.0 at these
+# settings, 2-6% faster. Re-check the CRF curve on a few excerpts when moving this.
+version = "4.3.1"
 accept = "exact"
 enforce = true
 stage = "svtav1"

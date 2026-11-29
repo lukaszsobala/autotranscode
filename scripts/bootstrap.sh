@@ -207,7 +207,11 @@ stage_svtav1() {
   # --fgs-table, which is documented as available through the SvtAv1Enc interface only.
   mkdir -p "$BUILD_DIR"
   local src="$BUILD_DIR/SVT-AV1"
+  # On GitHub since 4.3.1; GitLab stops at 4.3.0.
+  local url=https://github.com/AOMediaCodec/SVT-AV1.git
   if [[ -d $src/.git ]]; then
+    # A checkout kept from before the move still points at GitLab.
+    git -C "$src" remote set-url origin "$url"
     # Fetch the tag as a tag: the build names its version with `git describe`,
     # and a bare FETCH_HEAD checkout reports a commit hash that autotranscode
     # cannot read a version from.
@@ -215,8 +219,7 @@ stage_svtav1() {
       "refs/tags/${SVT_AV1_VERSION}:refs/tags/${SVT_AV1_VERSION}"
     git -C "$src" checkout -q "$SVT_AV1_VERSION"
   else
-    git clone --depth 1 --branch "$SVT_AV1_VERSION" \
-      https://gitlab.com/AOMediaCodec/SVT-AV1.git "$src"
+    git clone --depth 1 --branch "$SVT_AV1_VERSION" "$url" "$src"
   fi
   cmake -S "$src" -B "$src/Build" \
     -DCMAKE_BUILD_TYPE=Release \

@@ -6,7 +6,7 @@ source scene by scene. It drives tools that already do the hard parts well:
 
 | Tool | What it does here |
 |---|---|
-| [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) 4.x | The encoder |
+| [SVT-AV1](https://github.com/AOMediaCodec/SVT-AV1) 4.x | The encoder |
 | [Av1an](https://github.com/rust-av/Av1an) | Scene detection, chunking, parallel workers, resume |
 | [SvtFgEssential](https://github.com/nekotrix/SVT-AV1-Essential) | Estimates the film's grain, frame by frame (SVT-AV1-Essential's standalone estimator) |
 | [grav1synth](https://github.com/rust-av/grav1synth) | Writes the grain table into the finished AV1 stream |
