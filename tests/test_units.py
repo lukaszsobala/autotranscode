@@ -1908,6 +1908,24 @@ class TestDeinterlace(unittest.TestCase):
                                     Path("/w"), denoise_filter="hqdn3d=2:2:3:3")
         self.assertEqual(argv[argv.index("-f") + 1], f"-vf {self.BWDIF_BFF},hqdn3d=2:2:3:3")
 
+    def test_a_source_that_is_not_420_is_converted_before_the_encoder(self):
+        # Av1an's VapourSynth pipe converts only on a bit depth change, so a
+        # 10-bit 4:2:2 master reached SVT-AV1 as 4:2:2 and every chunk failed.
+        for pix_fmt in ("yuv422p10le", "yuv422p", "yuv444p10le", "gray10le"):
+            argv = encode.build_command(make_info(pix_fmt=pix_fmt), Path("/o.mkv"),
+                                        make_chain(), config.Config(), Path("/w"))
+            self.assertEqual(argv[argv.index("-f") + 1], "-vf format=yuv420p10le", pix_fmt)
+        for pix_fmt in ("yuv420p", "yuv420p10le", "yuvj420p", "nv12", "p010le", ""):
+            self.assertEqual(encode.chroma_filter(make_info(pix_fmt=pix_fmt), config.Config()),
+                             "", pix_fmt)
+
+    def test_the_chroma_conversion_comes_after_the_other_filters(self):
+        argv = encode.build_command(make_info(pix_fmt="yuv422p10le"), Path("/o.mkv"),
+                                    make_chain(), self._cfg("bff"), Path("/w"),
+                                    denoise_filter="hqdn3d=2:2:3:3")
+        self.assertEqual(argv[argv.index("-f") + 1],
+                         f"-vf {self.BWDIF_BFF},hqdn3d=2:2:3:3,format=yuv420p10le")
+
     def test_size_estimates_encode_their_samples_deinterlaced(self):
         seen: list[list[str]] = []
 
@@ -2089,10 +2107,9 @@ class TestGrainRetention(unittest.TestCase):
     def test_a_uniform_cpu_runs_plain_ffmpeg(self):
         self.assertEqual(verify.ffmpeg_argv(make_chain()), ["ffmpeg"])
 
-    def test_av1_goes_to_the_video_engine_only_with_its_grain(self):
-        self.assertEqual(self.decoder("av1", grain=True),
-                         ["-xerror", "-c:v", "av1_rkmpp", "-deint", "0"])
-        # av1_rkmpp has no way to leave film grain off.
+    def test_av1_stays_off_the_video_engine(self):
+        # With its grain av1_rkmpp dropped some under load; without, it cannot.
+        self.assertEqual(self.decoder("av1", grain=True), [])
         self.assertEqual(self.decoder("av1", grain=False), [])
 
     def test_no_rkmpp_build_means_software(self):
@@ -2909,6 +2926,25 @@ class TestGrainTableScaling(unittest.TestCase):
 
 
 class TestGrainCalibration(unittest.TestCase):
+    def test_a_scaling_past_255_is_noticed(self):
+        entry = grain.Entry(True, 7, ("p 0 6 0 8 0 1 128 192 256 128 192 256",
+                                      "sY 2 0 20 255 200", "sCb 0", "sCr 0"))
+        self.assertTrue(grain.saturates(entry, 1.5, 1.0, 1.0))     # 200 x 1.5 = 300
+        self.assertFalse(grain.saturates(entry, 1.2, 1.0, 1.0))    # 240
+        self.assertFalse(grain.saturates(grain.Entry(False, 0, ()), 9.0, 9.0, 9.0))
+
+    def test_what_calibration_found_is_kept_for_the_film(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            self.assertIsNone(grain.kept_calibration(work))
+            grain.keep_calibration(work, (2.4567, None, 1.1), True, (2.4567, 1.0, 1.1),
+                                   {120: (2.0, 1.0, 1.1), 0: (3.0, 1.0, 1.0)}, 12)
+            kept = grain.kept_calibration(work)
+        self.assertEqual(kept, {"measured": [2.457, None, 1.1], "keep": True,
+                                "film": [2.457, 1.0, 1.1],
+                                "scenes": {"0": [3.0, 1.0, 1.0], "120": [2.0, 1.0, 1.1]},
+                                "frames_at_255": 12})
+
     def test_factor_matches_the_source_after_what_the_encode_kept(self):
         # Source energy 10; encode keeps 1 on its own; the table adds 20 more.
         # Needed: 9 more, so amplitude scales by sqrt(9/20).
@@ -2929,10 +2965,14 @@ class TestGrainCalibration(unittest.TestCase):
         keep, luma, *_ = grain.decide_strength((0.05, 0.0, 0.0), "always")
         self.assertEqual((keep, luma), (True, grain.NEGLIGIBLE))
 
-    def test_measured_factors_pass_through_within_bounds(self):
+    def test_measured_factors_pass_through_without_a_ceiling(self):
         measured = (1.12, 0.74, 0.45)   # the test film, as round 3 calibrated it
         self.assertEqual(grain.decide_strength(measured, "auto"), (True, *measured))
-        self.assertEqual(grain.decide_strength((3.0, None, 0.0), "auto"), (True, 2.0, 1.0, 0.0))
+        # A cap shipped weaker grain than measured, silently; far_off reports it.
+        self.assertEqual(grain.decide_strength((3.0, None, 0.0), "auto"), (True, 3.0, 1.0, 0.0))
+        self.assertTrue(grain.far_off(3.0))
+        self.assertTrue(grain.far_off(0.4))
+        self.assertFalse(grain.far_off(1.6))
 
     def test_the_old_probe_only_runs_where_its_denoiser_still_matters(self):
         cfg = config.Config()
@@ -5060,7 +5100,11 @@ class TestSceneCalibration(unittest.TestCase):
         self.assertAlmostEqual(scenegrain.shrink(2.0, 1.0, 8, prior=8), 2 ** 0.5)
         self.assertGreater(scenegrain.shrink(2.0, 1.0, 64, prior=8), 1.8)
         self.assertEqual(scenegrain.shrink(None, 0.7, 64), 0.7)
-        self.assertEqual(scenegrain.shrink(10.0, 1.9, 10_000), grain.MAX_FACTOR)
+        # A scene's own measure is bounded (one scene's windows can run away),
+        # but the result has no ceiling of its own.
+        self.assertAlmostEqual(scenegrain.shrink(10.0, 1.9, 10_000),
+                               scenegrain.RAW_BOUNDS[1], places=2)
+        self.assertAlmostEqual(scenegrain.shrink(3.0, 3.0, 64), 3.0)
         self.assertAlmostEqual(scenegrain.shrink(0.0, 0.2, 10_000), scenegrain.LOWEST, places=3)
 
     def energies(self, frames: int, wanted: float, under: float, added: float):
@@ -5075,6 +5119,24 @@ class TestSceneCalibration(unittest.TestCase):
         self.assertGreater(calibration.for_scene(0)[0], calibration.film[0])
         self.assertLess(calibration.for_scene(1)[0], calibration.film[0])
         self.assertEqual(calibration.for_scene(7), calibration.film)
+
+    def test_a_film_needing_more_than_twice_the_estimate_gets_it(self):
+        # wanted 10, underneath 1, synthesised 1: a factor of 3, applied as measured.
+        calibration = present(scenegrain.calibrate({0: self.energies(400, 10.0, 1.0, 1.0)},
+                                                   "auto"))
+        self.assertAlmostEqual(calibration.film[0], 3.0)
+        self.assertAlmostEqual(present(calibration.measured[0]), 3.0)
+        self.assertAlmostEqual(calibration.for_scene(0)[0], 3.0, places=2)
+
+    def test_the_measured_factor_is_kept_beside_the_floored_one(self):
+        calibration = present(scenegrain.calibrate({0: self.energies(40, 1.1, 1.0, 9.0)},
+                                                   "always"))
+        self.assertEqual(calibration.film[0], grain.NEGLIGIBLE)
+        self.assertLess(present(calibration.measured[0]), grain.NEGLIGIBLE)
+
+    def test_frames_cut_short_at_255_are_counted(self):
+        calibration = scenegrain.Calibration(True, (1.0, 1.0, 1.0), {1: (8.0, 1.0, 1.0)})
+        self.assertEqual(scenegrain.frames_at_255([entry(40)] * 3, [0, 2], calibration), 1)
 
     def test_a_clean_film_gets_no_grain(self):
         calibration = present(scenegrain.calibrate({0: self.energies(40, 5.0, 5.0, 9.0)}, "auto"))
@@ -5390,54 +5452,28 @@ class TestHardwareDecode(unittest.TestCase):
                                              matching=False), [])
         self.assertEqual(calls, [])
 
-    def test_av1_is_checked_with_its_grain_on_and_off(self):
-        for on, extra in ((True, []), (False, verify.GRAIN_OFF)):
+    def test_av1_with_its_grain_left_off_is_checked_that_way(self):
+        calls, patch = self.sums()
+        with patch:
+            argv = decode_with(make_chain(hardware_decode=("cuda",)), "av1", grain=False,
+                               matching=False)
+        self.assertEqual(argv, ["-xerror", "-hwaccel", "cuda"])
+        # Software leaves the grain off too, or nothing would match.
+        extra = verify.GRAIN_OFF
+        self.assertEqual(calls[:2], [["-xerror", "-hwaccel", "cuda", *extra], extra])
+
+    def test_av1_grain_is_drawn_by_dav1d_on_every_machine(self):
+        # av1_rkmpp passed the check and still dropped grain under load, so
+        # calibration scaled one film's grain to x2 instead of x0.7.
+        for chain in (make_chain(hardware_decode=("cuda",)),
+                      make_chain(rkmpp_decoders={"av1_rkmpp"}, hardware_decode=("rkmpp",)),
+                      make_chain(decoders={"av1_qsv"}, hardware_decode=("qsv", "vaapi"))):
             calls, patch = self.sums()
             with patch:
-                argv = decode_with(make_chain(hardware_decode=("cuda",)), "av1", grain=on,
-                                   matching=False)
-            self.assertEqual(argv, ["-xerror", "-hwaccel", "cuda"])
-            # Software leaves the grain off too, or nothing would match.
-            self.assertEqual(calls[:2], [["-xerror", "-hwaccel", "cuda", *extra], extra])
-
-    def test_av1_rkmpp_skips_the_sizes_it_gets_wrong(self):
-        chain = make_chain(rkmpp_decoders={"av1_rkmpp"}, hardware_decode=("rkmpp",))
-        used = ["-xerror", "-c:v", "av1_rkmpp", "-deint", "0"]
-        for width, pix_fmt, expected in ((1202, "yuv420p10le", []),
-                                         (1202, "yuv420p", used),
-                                         (1920, "yuv420p10le", used),
-                                         (1918, "yuv420p10le", used),
-                                         (954, "yuv420p10le", used)):
-            calls, patch = self.sums()
-            with patch, unittest.mock.patch.object(verify, "RKMPP_AV1_WIDTH_BUG", True):
-                argv = decode_with(chain, "av1", width=width, pix_fmt=pix_fmt, matching=False)
-            self.assertEqual(argv, expected, (width, pix_fmt))
-            # A size it breaks is not even tried.
-            self.assertEqual(bool(calls), bool(expected))
-
-    def test_with_the_width_workaround_off_the_check_still_guards(self):
-        chain = make_chain(rkmpp_decoders={"av1_rkmpp"}, hardware_decode=("rkmpp",))
-        used = ["-xerror", "-c:v", "av1_rkmpp", "-deint", "0"]
-        # A fixed MPP matches software; one still broken does not.
-        for wrong, expected in ((set(), used), ({"rkmpp"}, [])):
-            _, patch = self.sums(wrong=wrong)
-            quiet = self.assertLogs(util.log, "WARNING") if wrong else contextlib.nullcontext()
-            with patch, quiet, \
-                    unittest.mock.patch.object(verify, "RKMPP_AV1_WIDTH_BUG", False):
-                argv = decode_with(chain, "av1", width=1202, pix_fmt="yuv420p10le",
-                                   matching=False)
-            self.assertEqual(argv, expected)
-        # Grain off stays in software: that is not the bug.
-        with unittest.mock.patch.object(verify, "RKMPP_AV1_WIDTH_BUG", False):
-            self.assertEqual(decode_with(chain, "av1", grain=False), [])
-
-    def test_the_broken_widths_are_those_documented(self):
-        for width in range(626, 4098, 2):
-            self.assertEqual(verify.rkmpp_breaks_av1(width, 10),
-                             width % 64 in {10, 12, 34, 36, 38, 50}, width)
-            self.assertFalse(verify.rkmpp_breaks_av1(width, 8), width)
-        self.assertEqual(verify._bit_depth("yuv420p10le"), 10)
-        self.assertEqual(verify._bit_depth("yuv420p"), 8)
+                self.assertEqual(decode_with(chain, "av1", grain=True, matching=False), [])
+            self.assertEqual(calls, [], "not even checked")
+        rkmpp = make_chain(rkmpp_decoders={"av1_rkmpp"}, hardware_decode=("rkmpp",))
+        self.assertEqual(decode_with(rkmpp, "av1", grain=False), [])
 
     def fall_back(self, *failures: Exception | None, hardware: tuple[str, ...] = ("cuda", "vaapi"),
                   stopped: bool = False, stop_during: int = 0) -> list[list[str]]:
@@ -5554,7 +5590,9 @@ class TestHardwareDecode(unittest.TestCase):
         for codec in ("h264", "hevc", "av1"):
             _, patch = self.sums()
             with patch:
-                self.assertEqual(decode_with(chain, codec, matching=False),
+                # AV1's grain is dav1d's to draw; with it left off, QSV may decode.
+                self.assertEqual(decode_with(chain, codec, grain=codec != "av1",
+                                             matching=False),
                                  ["-xerror", "-c:v", f"{codec}_qsv"])
         _, patch = self.sums(broken={"qsv"})
         with patch, self.assertLogs(util.log, "INFO"):
@@ -6116,6 +6154,48 @@ class TestStagedRegrain(unittest.TestCase):
 
 
 class TestRegrainScenes(unittest.TestCase):
+    def test_the_attachment_carries_how_the_film_was_made(self):
+        about = {"encode": {"svt_params": "--preset 4"}, "calibration": {"film": [1.2]},
+                 "frames": 1, "grain": "not this"}
+        text = cuts.attachment_text([0, 12], 30, "svtfg abc", about)
+        kept = cuts.parse(text, 30)
+        self.assertEqual((kept.starts, kept.grain), ([0, 12], "svtfg abc"))
+        # Its own keys are never overwritten by the notes.
+        self.assertEqual(kept.about, {"encode": {"svt_params": "--preset 4"},
+                                      "calibration": {"film": [1.2]}})
+        self.assertEqual(cuts.parse(cuts.attachment_text([0], 5), 5).about, {})
+
+    def test_a_regrain_keeps_the_encode_and_replaces_the_calibration(self):
+        old = cuts.attachment_text([0, 12], 30, "svtfg old", {
+            "encode": {"svt_params": "--crf 29"}, "source": {"name": "s.mkv"},
+            "calibration": {"film": [2.0]}})
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertNotIn("calibration", regrain.notes(old, Path(tmp)))
+            grain.keep_calibration(Path(tmp), (2.6, 1.0, 1.0), True, (2.6, 1.0, 1.0))
+            notes = regrain.notes(old, Path(tmp))
+        self.assertEqual(notes["encode"], {"svt_params": "--crf 29"})
+        self.assertEqual(notes["source"], {"name": "s.mkv"})
+        self.assertEqual(notes["calibration"]["film"], [2.6, 1.0, 1.0])
+        self.assertIn("regrained", notes)
+        self.assertIn("regrained", regrain.notes(None, Path("/nowhere")))
+
+    def test_a_run_notes_its_encoder_settings_and_source(self):
+        info = make_info(pix_fmt="yuv422p10le")
+        argv = encode.build_command(info, Path("/o.mkv"), make_chain(), config.Config(),
+                                    Path("/w"))
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = pipeline.film_notes(info, info, argv, config.Config(), make_chain(),
+                                        Path(tmp))
+            self.assertNotIn("calibration", notes)
+            grain.keep_calibration(Path(tmp), (0.9, 1.0, 1.0), True, (0.9, 1.0, 1.0))
+            self.assertIn("calibration", pipeline.film_notes(info, info, argv, config.Config(),
+                                                             make_chain(), Path(tmp)))
+        self.assertEqual(notes["encode"]["filters"], "format=yuv420p10le")
+        self.assertIn("--crf", notes["encode"]["svt_params"])
+        self.assertEqual(notes["source"]["name"], "Film (1975).mkv")
+        self.assertEqual(notes["source"]["bytes"], 20_000_000_000)
+        json.dumps(notes)   # it must go into the attachment as it is
+
     def test_regrain_falls_back_to_av1an_when_the_detector_fails(self):
         chain = make_chain(scenechange="av-scenechange")
         with unittest.mock.patch.object(cuts, "detect", side_effect=essential.Mismatch("x")), \
@@ -6138,7 +6218,7 @@ class TestRegrainScenes(unittest.TestCase):
             with unittest.mock.patch.object(cuts, "attach") as attach:
                 pipeline._keep_scenes(listing, Path("/out.part"), make_chain(), Path(tmp))
             attach.assert_called_once_with(unittest.mock.ANY, Path("/out.part"), [0, 12], 30,
-                                           Path(tmp), "")
+                                           Path(tmp), "", None)
             with unittest.mock.patch.object(cuts, "attach") as attach:
                 pipeline._keep_scenes(Path(tmp) / "none.json", Path("/o"), make_chain(), Path(tmp))
             attach.assert_not_called()

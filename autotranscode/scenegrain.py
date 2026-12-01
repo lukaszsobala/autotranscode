@@ -42,7 +42,8 @@ from .util import Children, CommandError, child_env, log, run
 # the log domain), one with four times as many four fifths its own.
 PRIOR_FRAMES = 8
 # A scene's own factor is trusted within these bounds before the pull towards
-# the film's; the result is clamped to LOWEST..grain.MAX_FACTOR.
+# the film's: one scene's few windows can measure next to no synthesised grain,
+# and the ratio then runs away. The result is kept above LOWEST.
 RAW_BOUNDS = (0.1, 4.0)
 LOWEST = 0.1
 # The measure's frame budget is set for this many pixels (grain.calibration_frames).
@@ -340,7 +341,7 @@ def shrink(raw: float | None, film: float, frames: int, prior: int = PRIOR_FRAME
     own = min(max(raw, RAW_BOUNDS[0]), RAW_BOUNDS[1])
     weight = frames / (frames + prior)
     blended = math.exp(weight * math.log(own) + (1 - weight) * math.log(film))
-    return min(max(blended, LOWEST), grain.MAX_FACTOR)
+    return max(blended, LOWEST)
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,6 +349,8 @@ class Calibration:
     keep: bool
     film: tuple[float, float, float]
     scenes: dict[int, tuple[float, float, float]]   # scenes with windows; others take `film`
+    # The film's factors as measured, before decide_strength's floor and defaults.
+    measured: tuple[float | None, float | None, float | None] = (None, None, None)
 
     def for_scene(self, scene: int) -> tuple[float, float, float]:
         return self.scenes.get(scene, self.film)
@@ -369,13 +372,14 @@ def calibrate(energies: dict[int, Energies], mode: str,
     whole = overall(energies)
     if whole is None:
         return None
-    keep, ly, cb, cr = grain.decide_strength(factors(whole), mode)
+    measured = factors(whole)
+    keep, ly, cb, cr = grain.decide_strength(measured, mode)
     film = (ly, cb, cr)
     scenes = {}
     for scene, e in energies.items():
         own = factors(e)
         scenes[scene] = tuple(shrink(own[p], film[p], e.frames, prior) for p in range(3))
-    return Calibration(keep, film, scenes)  # type: ignore[arg-type]
+    return Calibration(keep, film, scenes, measured)  # type: ignore[arg-type]
 
 
 def scaled(entries: Sequence[grain.Entry], scene_starts: Sequence[int],
@@ -397,7 +401,35 @@ def scaled(entries: Sequence[grain.Entry], scene_starts: Sequence[int],
     return out
 
 
+def frames_at_255(entries: Sequence[grain.Entry], scene_starts: Sequence[int],
+                  calibration: Calibration) -> int:
+    """How many frames `scaled` pushes past AV1's 255 scaling limit (grain.saturates)."""
+    starts = sorted({s for s in scene_starts if s >= 0} | {0})
+    cache: dict[tuple[tuple[str, ...], tuple[float, ...]], bool] = {}
+    count = 0
+    for frame, entry in enumerate(entries):
+        if not entry.apply:
+            continue
+        f = tuple(round(x, 3) for x in calibration.for_scene(scene_of(starts, frame)))
+        hit = cache.get((entry.body, f))
+        if hit is None:
+            hit = cache[(entry.body, f)] = grain.saturates(entry, *f)
+        count += hit
+    return count
+
+
 # --- the whole step -------------------------------------------------------------
+
+
+def report(luma: float, saturated: int, frames: int) -> None:
+    """Warn of a film factor far from 1, and of grain cut short at 255."""
+    if grain.far_off(luma):
+        log.warning("  grain: the estimate needed luma x%.2f to match the source; "
+                    "a factor this far from 1 says it was off by more than strength",
+                    luma)
+    if saturated:
+        log.warning("  grain: %d of %d frames would need a scaling above 255, AV1's "
+                    "limit; their grain is weaker than measured", saturated, frames)
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,8 +473,13 @@ def apply(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[int],
     if calibration is None:
         log.warning("  grain strength not calibrated: measurements inconclusive")
         return Result(True, grainy, first)
+    saturated = frames_at_255(entries, starts, calibration) if calibration.keep else 0
+    grain.keep_calibration(work, calibration.measured, calibration.keep, calibration.film,
+                           {starts[s]: f for s, f in calibration.scenes.items()
+                            if 0 <= s < len(starts)}, saturated)
     if not calibration.keep:
         return Result(False, None, None)
+    report(calibration.film[0], saturated, len(entries))
     final = work / "grain.tbl"
     final.write_text(grain.retime(scaled(entries, starts, calibration), stream.stamps),
                      encoding="utf-8")

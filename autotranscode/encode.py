@@ -68,6 +68,25 @@ def dovi_tonemap_filter(info: MediaInfo, cfg: Config) -> str:
 SHOWN_FIRST = {"tt": "tff", "bt": "tff", "bb": "bff", "tb": "bff"}
 
 
+# Pixel formats SVT-AV1 takes as they are: 4:2:0, planar or semi-planar.
+SUBSAMPLED_420 = ("yuv420", "yuvj420", "nv12", "nv21", "p010", "p016")
+
+
+def chroma_filter(info: MediaInfo, cfg: Config) -> str:
+    """A format filter for a source that is not 4:2:0, else "".
+
+    SVT-AV1 encodes only 4:2:0 ("422 chroma format not supported"). Av1an is
+    told the output format, but with a VapourSynth chunk method it converts only
+    when the bit depth differs: an 8-bit 4:2:2 source reached the encoder as
+    10-bit 4:2:0, a 10-bit 4:2:2 ProRes master as 4:2:2, and every chunk failed.
+    Any -vf sends the frames through Av1an's ffmpeg pipe; this one also says
+    what it is for.
+    """
+    if not info.pix_fmt or info.pix_fmt.startswith(SUBSAMPLED_420):
+        return ""
+    return f"format={pix_format(info, cfg)}"
+
+
 def deinterlace_filter(info: MediaInfo, cfg: Config) -> str:
     """bwdif for a source to be deinterlaced (encode.deinterlace), else "".
 
@@ -358,9 +377,10 @@ def build_command(
     # Filters run inside Av1an's chunk pipeline, so no full-size intermediate file
     # is ever written. Deinterlacing comes first, as it needs the fields as they
     # were shot; then tonemapping, so that everything after it works in the
-    # output colour space.
+    # output colour space. The chroma conversion goes last, to the format the
+    # encoder is given.
     filters = [f for f in (deinterlace_filter(info, cfg), dovi_tonemap_filter(info, cfg),
-                           denoise_filter) if f]
+                           denoise_filter, chroma_filter(info, cfg)) if f]
     if filters:
         argv += ["-f", f"-vf {','.join(filters)}"]
 

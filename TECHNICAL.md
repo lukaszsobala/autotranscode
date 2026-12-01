@@ -97,12 +97,17 @@ encode, on the finished AV1 stream, in five steps (`pipeline.film_grain`):
    √((source − without) / (with − without)) (`grain.strength_factor`): the
    encode keeps some fine texture of its own, and the synthesised grain adds to
    it. The film's factors decide whether to keep grain at all (in `"auto"`, none
-   when luma would be below x0.15) and are capped at x2; each scene's factors
-   are its own, pulled towards the film's the fewer frames they rest on.
+   when luma would be below x0.15) and are otherwise applied as measured; each
+   scene's factors are its own, pulled towards the film's the fewer frames they
+   rest on. There is no ceiling: a cap at x2 shipped grain weaker than measured
+   without a word (a 4K disc stream denoised before the encode needed more).
+   Instead a film factor outside x0.5-x2 is logged as a warning, since it says
+   the estimate was off by more than strength, and so are frames whose scaling
+   would pass 255, the most AV1 can store.
 5. **Final write.** Every frame's entry is scaled by its scene's factors,
    retimed, and written into the encode again (`grain.tbl`): the stream that is
-   muxed. The scene list and what made the grain go into the film as an
-   attachment.
+   muxed. The scene list, what made the grain and the factors go into the film
+   as an attachment.
 
 Nothing is re-encoded at any step: AV1 grain is parameters in the frame headers.
 If the source's frames cannot be matched to the encode's one for one (a
@@ -268,6 +273,18 @@ and films `run` encoded since are left alone; a new Essential pin makes every
 film due again. It is kept in the film rather than in the ledger, whose older
 versions dropped an entry with a field they did not know (and so, saving, lost
 it); the ledger now leaves such fields out instead.
+
+**How the film was made.** The same attachment keeps notes nothing decides by
+(`pipeline.film_notes`): the autotranscode version and date, SVT-AV1's version,
+its full parameters, the pixel format and any filters; the source's name, size,
+codec, frame size and rate, bitrate and transfer; and calibration's factors as
+measured, as applied, scene by scene, with the frames that hit 255. A few hundred
+bytes and some per measured scene. Without them, nothing told later which films
+a setting touched or how often a limit bit: the grain in the stream is the
+estimate times the factor, and the estimate is not kept. `regrain` keeps the
+encode and source notes, replaces the calibration and adds the day it ran.
+Read them with `mkvextract film.mkv attachments 1:notes.json`, after
+`mkvmerge -i film.mkv` gives the attachment's ID.
 
 A stopped regrain keeps what it has done: the cuts as soon as they are found
 (`regrain-scenes.json` in the work directory), the track taken out with a note of
@@ -536,13 +553,14 @@ decode the source several times over. Each compares the source with its encode
 pixel by pixel, or finds a stretch of it by its frames' timestamps, so a decoder
 only close to software's frames would be wrong where it matters.
 `machine.hardware_decode = "auto"` tries, in order, Rockchip's decoders
-(`h264_rkmpp`, `hevc_rkmpp`, `av1_rkmpp`), NVIDIA's (`-hwaccel cuda`), Intel's
+(`h264_rkmpp`, `hevc_rkmpp`), NVIDIA's (`-hwaccel cuda`), Intel's
 Quick Sync (`h264_qsv` and the rest), VA-API (AMD, and Intel after QSV) and
 VideoToolbox (macOS), each only if the build has it and its device opens. H.264,
 HEVC and AV1 are tried: their standards define the decoded picture exactly,
 where MPEG-2 and VC-1 allow decoders to differ. AV1 is decoded two ways, with
 its film grain and without it (the XPSNR and low-pass passes, and calibration's
-grainless stream), and a decoder is checked in each way it is used.
+grainless stream); only the second goes to a hardware decoder, and the grain is
+always drawn by dav1d ("AV1 on the video engine", below).
 
 **The check.** 48 frames from the start of the film and from a seek at 30% and
 at 70% of it, decoded by the decoder and by software and compared frame by
@@ -665,10 +683,30 @@ and on all 120 frames of eight grainy clips from 626x352 to 3838x1600, 8- and
 10-bit, among them widths `av1_rkmpp` breaks. NVDEC, and VA-API on AMD, take
 the same per-file check; neither has been run here.
 
-`av1_rkmpp` is used only with the grain on, which it has no way to leave off,
-and only at frame sizes it decodes correctly. On jellyfin-ffmpeg 8.1.3-2,
-compared with dav1d frame by frame (framemd5) over whole films, all with grain
-on every frame:
+### AV1 on the video engine
+
+No hardware decoder draws AV1 film grain for autotranscode: wherever the grain
+is applied, dav1d decodes, on every machine. A hardware decoder may still decode
+AV1 with the grain left off, where it can (QSV, VA-API), after the same check.
+`av1_rkmpp` cannot leave the grain off, so it is not used at all.
+
+It passed every check it was given. Decoding one stream at a time, its frames
+and grain matched dav1d's exactly over whole films (below). But calibration
+decodes a window per core, eight at once, and on a 4K 10-bit encode measured
+eight times that way on `av1_rkmpp`, three runs got less grain in one or two of
+their windows than the other five, and than dav1d every time (38.17 against
+35.41, 36.22 and 37.33, with single windows down from 23.6 to 16.8); the source
+and the grainless encode, decoded alongside, did not vary. Missing grain reads to
+calibration as grain too weak, so the factor goes up: the first run on that
+film, denoised before the encode, calibrated at x2 or more and shipped grain at
+167% of the source's, where reruns gave x0.70 and grain within a few percent of
+it. The per-file check decodes one stretch at a time and cannot see this, so
+the grain is drawn in software, whose decode is the same every time. dav1d at
+`-max_frame_delay 8` is fast enough that nothing waits on it.
+
+Before that, `av1_rkmpp` was used only with the grain on and only at frame sizes
+it decodes correctly. On jellyfin-ffmpeg 8.1.3-2, compared with dav1d frame by
+frame (framemd5) over whole films, all with grain on every frame:
 
 | encode | frames | differing |
 |---|---|---|
@@ -704,13 +742,9 @@ out the broken widths exactly: 9 of 26 test clips from 626 to 1912 wide, and of
 31 film encodes (first 2,000 frames each) only the one 1202 wide. Padding the width
 to 8 before sizing the planes, a one-line change, made MPP's own `mpi_dec_test`
 match dav1d on every frame of five broken test clips and of the 1202-wide film,
-grain included. Until a jellyfin-ffmpeg carries that fix, a file of one of those
-sizes is not tried on `av1_rkmpp` at all, and the per-file check stands behind
-the formula. `RKMPP_AV1_WIDTH_BUG = False` in
-[autotranscode/verify.py](autotranscode/verify.py) turns the rule off once the
-pinned jellyfin-ffmpeg has the fix. The XPSNR and low-pass passes stay on
-dav1d on this board at any size, since they need the grain off. An older MPP,
-without the film grain fix below, fails the check and leaves AV1 on dav1d.
+grain included. autotranscode skipped those sizes (`rkmpp_breaks_av1`) until it
+stopped decoding AV1 on `av1_rkmpp` altogether, above; the bug still matters to
+anyone playing such an encode on the board's video engine.
 
 Decoding was never the bottleneck anyway. The blur and PSNR filters are, and the
 kernel keeps their threads on the A55 cores. Pinned to the A76s with a thread

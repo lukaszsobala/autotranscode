@@ -17,7 +17,10 @@ And the cuts are kept inside the film, as a Matroska attachment
 (ATTACHMENT, a few kilobytes of JSON), so a later regrain needs no detection at
 all: `run` attaches Av1an's list to every film it encodes, and `regrain`
 attaches the cuts it found. With them goes what made the film's grain, so a
-regrain stopped halfway, and started again, leaves the films it finished.
+regrain stopped halfway, and started again, leaves the films it finished; and
+how the film was made (pipeline.film_notes): the encoder's version and settings,
+the source, and the grain calibration's factors, film and scene by scene
+(TECHNICAL.md, "How the film was made").
 Nothing plays an attachment; players and Jellyfin use them only for subtitle
 fonts.
 """
@@ -34,7 +37,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import encode, essential, verify
@@ -225,6 +228,10 @@ def detect(read: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> list[i
 # --- kept inside the film --------------------------------------------------------
 
 
+# The attachment's own keys; anything else in it is `Kept.about`.
+OWN_KEYS = ("frames", "scene_starts", "grain")
+
+
 @dataclass(frozen=True, slots=True)
 class Kept:
     """What a film keeps about itself in its attachment."""
@@ -232,12 +239,17 @@ class Kept:
     # What made its grain (pipeline.grain_method), "" if not recorded: regrain
     # leaves a film whose grain the current method already made.
     grain: str = ""
+    # How the film was made (pipeline.film_notes): its encode, its source, what
+    # grain calibration found. Only kept and passed on; nothing decides by it.
+    about: dict[str, object] = field(default_factory=dict)
 
 
-def attachment_text(starts: Sequence[int], frames: int, grain: str = "") -> str:
+def attachment_text(starts: Sequence[int], frames: int, grain: str = "",
+                    about: dict[str, object] | None = None) -> str:
     data: dict[str, object] = {"frames": frames, "scene_starts": list(starts)}
     if grain:
         data["grain"] = grain
+    data.update({k: v for k, v in (about or {}).items() if k not in OWN_KEYS})
     return json.dumps(data, separators=(",", ":"))
 
 
@@ -253,13 +265,14 @@ def parse(text: str, frames: int | None) -> Kept | None:
             return None
         starts = [int(start) for start in data["scene_starts"]]
         grain = str(data.get("grain") or "")
+        about = {k: v for k, v in data.items() if k not in OWN_KEYS}
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     if not starts or starts[0] != 0 or starts[-1] >= made_for:
         return None
     if any(after <= before for before, after in itertools.pairwise(starts)):
         return None
-    return Kept(starts, grain)
+    return Kept(starts, grain, about)
 
 
 def attachment_index(chain: Toolchain, path: Path) -> int | None:
@@ -308,9 +321,9 @@ def mkvpropedit(chain: Toolchain) -> str | None:
 
 
 def attach(chain: Toolchain, path: Path, starts: Sequence[int], frames: int,
-           work: Path, grain: str = "") -> bool:
-    """Keep `starts`, and what made the grain, inside the Matroska file `path`, in
-    place of any list there.
+           work: Path, grain: str = "", about: dict[str, object] | None = None) -> bool:
+    """Keep `starts`, what made the grain, and `about` (Kept.about) inside the
+    Matroska file `path`, in place of any list there.
 
     Written in place by mkvpropedit, in a moment. False, with a note, when there
     is no MKVToolNix to do it: the film is fine without, and a regrain then
@@ -322,7 +335,7 @@ def attach(chain: Toolchain, path: Path, starts: Sequence[int], frames: int,
                  "not found")
         return False
     data = work / ATTACHMENT
-    data.write_text(attachment_text(starts, frames, grain), encoding="utf-8")
+    data.write_text(attachment_text(starts, frames, grain, about), encoding="utf-8")
     try:
         argv = [tool, "-q", str(path)]
         if attachment_index(chain, path) is not None:

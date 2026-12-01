@@ -295,37 +295,6 @@ def _video(ffprobe: str, path: Path) -> _Video:
                   int(stream.get("width") or 0))
 
 
-# --- workaround: av1_rkmpp's broken widths -----------------------------------
-#
-# An MPP bug (hal_av1d_vdpu.c; TECHNICAL.md) damages the reference frames at some
-# 10-bit widths, so av1_rkmpp is not tried on files of those sizes. Waiting for
-# MPP to fix it. Once the jellyfin-ffmpeg that autotranscode pins has the fix,
-# set this to False, or delete this block and its one use in _has_decoder. A
-# switch, because ffmpeg's version does not say which MPP it was built with.
-# Films are checked against software either way, so a size that is still broken
-# ends up on dav1d with a warning.
-RKMPP_AV1_WIDTH_BUG = True
-
-
-def _bit_depth(pix_fmt: str) -> int:
-    """10 of "yuv420p10le"; 8 where the name gives none."""
-    match = re.search(r"(\d+)(?:le|be)$", pix_fmt)
-    return int(match.group(1)) if match else 8
-
-
-def rkmpp_breaks_av1(width: int, depth: int) -> bool:
-    """Whether av1_rkmpp gets every frame after a keyframe wrong at this size.
-
-    MPP stores reference frames over the width padded to 8 pixels, but sizes them
-    from the unpadded width rounded up to 128 bits (TECHNICAL.md). At 10 bits
-    about one even width in five comes up short; 8-bit never does.
-    """
-    def up(value: int, step: int) -> int:
-        return (value + step - 1) // step * step
-    return up(width, 8) * depth > up(width * depth, 128)
-
-
-# --- end of workaround -------------------------------------------------------
 
 
 def hardware_args(method: str, codec: str) -> list[str]:
@@ -425,19 +394,23 @@ _retry = threading.local()
 
 def _has_decoder(chain: Toolchain, method: str, video: _Video, grain: bool) -> bool:
     """Whether `method` is worth checking on this video at all. VA-API, NVDEC and
-    VideoToolbox are asked whatever the film, and the check answers."""
+    VideoToolbox are asked whatever the film, and the check answers.
+
+    AV1 with its film grain drawn is left to dav1d on every machine. av1_rkmpp
+    drew it exactly over whole films, one decode at a time, yet with a
+    calibration window per core it gave some windows' frames less grain in 3
+    runs of 8 (TECHNICAL.md, "AV1 on the video engine"). The check, one decode at
+    a time, passes such a decoder, and calibration reads the missing grain as
+    grain too weak and scales it up: one 4K film came out at x2 instead of x0.7.
+    """
+    if video.codec == "av1" and grain:
+        return False
     if method == "qsv":
         return f"{video.codec}_qsv" in chain.decoders
     if method != "rkmpp":
         return True
-    if f"{video.codec}_rkmpp" not in chain.rkmpp_decoders:
-        return False
-    if video.codec != "av1":
-        return True
-    if not grain:   # av1_rkmpp has no way to leave film grain off: not the bug
-        return False
-    return not (RKMPP_AV1_WIDTH_BUG
-                and rkmpp_breaks_av1(video.width, _bit_depth(video.pix_fmt)))
+    # av1_rkmpp has no way to leave film grain off, and grain on is ruled out above.
+    return f"{video.codec}_rkmpp" in chain.rkmpp_decoders and video.codec != "av1"
 
 
 def _decoder_key(chain: Toolchain, path: Path, grain: bool) -> tuple[str, Path, bool]:

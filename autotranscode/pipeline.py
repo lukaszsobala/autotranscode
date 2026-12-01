@@ -28,6 +28,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import (
+    __version__,
     cuts,
     encode,
     essential,
@@ -427,14 +428,17 @@ def _calibrate_grain(
     grain.decide_strength). The table is applied after encoding, so all of this
     rewrites stream headers; nothing is re-encoded.
     """
+    (work / grain.CALIBRATION_FILE).unlink(missing_ok=True)
     measured = grain.calibrate_strength(read.path, grainy, chain, cfg, work, read.duration,
                                         source_filter=encode.deinterlace_filter(read, cfg))
     if measured[0] is None:
         log.warning("  grain strength not calibrated: measurements inconclusive")
         return True
     keep, luma, cb, cr = grain.decide_strength(measured, cfg.grain.mode)
+    grain.keep_calibration(work, measured, keep, (luma, cb, cr))
     if not keep:
         return False
+    scenegrain.report(luma, 0, 0)
     if all(abs(f - 1.0) < 0.05 for f in (luma, cb, cr)):
         log.info("  grain strength already matches the source")
         return True
@@ -463,6 +467,7 @@ def film_grain(read: MediaInfo, base: Path, scene_starts: Sequence[int] | None,
     be matched one for one -- a source whose decoder finds other frames than
     Av1an's did -- fall back to the estimate from samples.
     """
+    (work / grain.CALIBRATION_FILE).unlink(missing_ok=True)
     starts = list(scene_starts) if scene_starts else None
     if starts is None:
         starts = scenegrain.read_stream(chain, base).keyframes
@@ -491,17 +496,47 @@ def grain_method(cfg: Config, chain: Toolchain) -> str:
     return f"svtfg {chain.svtfg_commit[:12] or 'unknown'}"
 
 
+def film_notes(info: MediaInfo, read: MediaInfo, argv: Sequence[str], cfg: Config,
+               chain: Toolchain, work: Path) -> dict[str, object]:
+    """What a film keeps about how it was made, beside its cuts (cuts.py): the
+    encoder and its settings, the source it came from, and what grain calibration
+    found. A few hundred bytes, and a few more per measured scene: enough to tell
+    later which films a setting or a fix touched, and what a deleted source was."""
+    filters = argv[list(argv).index("-f") + 1] if "-f" in argv else ""
+    notes: dict[str, object] = {
+        "encode": {
+            "autotranscode": __version__,
+            "date": dt.date.today().isoformat(),
+            "svt_av1": chain.svtav1_version,
+            "svt_params": " ".join(encode.svt_params(read, cfg, chain)),
+            "pix_format": encode.pix_format(read, cfg),
+            "filters": filters.removeprefix("-vf "),
+        },
+        "source": {
+            "name": info.path.name, "bytes": info.size_bytes, "container": info.container,
+            "codec": info.codec, "width": info.width, "height": info.height,
+            "pix_fmt": info.pix_fmt, "fps": round(info.fps, 3), "frames": info.frames,
+            "duration": round(info.duration, 3), "video_bitrate": info.video_bitrate,
+            "color_transfer": info.color_transfer,
+            "dolby_vision": info.dolby_vision is not None,
+        },
+    }
+    if (calibration := grain.kept_calibration(work)) is not None:
+        notes["calibration"] = calibration
+    return notes
+
+
 def _keep_scenes(scene_list: Path, muxed: Path, chain: Toolchain, work: Path,
-                 grain: str = "") -> None:
-    """Keep Av1an's scene cuts inside the film, and what made its grain, for a later
-    `regrain` (cuts.py). A film is fine without them, so a failure here costs only
-    a note."""
+                 grain: str = "", about: dict[str, object] | None = None) -> None:
+    """Keep Av1an's scene cuts inside the film, what made its grain, and `about`
+    (film_notes), for a later `regrain` and for whoever asks how the film was made
+    (cuts.py). A film is fine without them, so a failure here costs only a note."""
     starts = scenes.starts(scene_list)
     frames = scenes.frame_count(scene_list)
     if not starts or not frames:
         return
     try:
-        cuts.attach(chain, muxed, starts, frames, work, grain)
+        cuts.attach(chain, muxed, starts, frames, work, grain, about)
     except (CommandError, OSError) as exc:
         log.warning("  the scene list is not kept in the film: %s",
                     str(exc).splitlines()[0] if str(exc) else exc)
@@ -924,7 +959,8 @@ def _transcode(
     muxed = staged_out if staged_out is not None else final.with_name(final.name + ".part")
     muxed.unlink(missing_ok=True)
     mux.mux(video, read, muxed, chain, cfg)
-    _keep_scenes(scene_list, muxed, chain, work, grain_method(cfg, chain))
+    _keep_scenes(scene_list, muxed, chain, work, grain_method(cfg, chain),
+                 film_notes(info, read, argv, cfg, chain, work))
 
     output_bytes = muxed.stat().st_size
     reason = watch.shortfall(cfg, info.size_bytes, output_bytes)

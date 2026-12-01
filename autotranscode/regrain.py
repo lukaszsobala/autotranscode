@@ -29,6 +29,7 @@ while the other works.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import shutil
@@ -36,7 +37,7 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import cuts, pipeline, progress, scenegrain, scenes
+from . import cuts, grain, pipeline, progress, scenegrain, scenes
 from .config import Config
 from .probe import MediaInfo, probe
 from .state import Ledger, Record
@@ -346,6 +347,19 @@ def scene_starts(read: MediaInfo, chain: Toolchain, cfg: Config, work: Path,
     return starts
 
 
+def notes(text: str | None, work: Path) -> dict[str, object]:
+    """The film's notes (pipeline.film_notes) as its old attachment had them, with
+    this regrain's calibration in place of the old one and the day it was done:
+    the encode and the source are still what they were."""
+    old = cuts.parse(text, None) if text is not None else None
+    kept = dict(old.about) if old is not None else {}
+    kept.pop("calibration", None)
+    if (calibration := grain.kept_calibration(work)) is not None:
+        kept["calibration"] = calibration
+    kept["regrained"] = dt.date.today().isoformat()
+    return kept
+
+
 def put_back(new: Path, output: Path) -> None:
     """Write the new film `new` over `output`: copied beside it, then renamed, so
     `output` is the old film or the new one, never half of either."""
@@ -428,7 +442,8 @@ def regrain_one(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
             if starts:
                 # Always written, replacing what the remux copied: it now says what
                 # made the grain, so a regrain started again leaves this film.
-                cuts.attach(chain, part, starts, frames, work, method)
+                cuts.attach(chain, part, starts, frames, work, method,
+                            notes(text, work))
             check(chain, output, part, old_video=video)
             if part.parent == output.parent:
                 os.replace(part, output)

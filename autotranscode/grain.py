@@ -40,6 +40,7 @@ import json
 import re
 import statistics
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -723,9 +724,12 @@ def strength_factor(source: float, underneath: float, with_grain: float) -> floa
     return (wanted / synthesised) ** 0.5
 
 
-# Calibration never more than doubles a table's strength: past that, the table is
-# wrong in more than strength, and scaling it hides that.
-MAX_FACTOR = 2.0
+# Calibration takes the factor it measures, however large or small: a limit would
+# ship grain weaker or stronger than the source's without a word. A film factor
+# outside these bounds does say the estimate was off by more than a little (the
+# old "svt" estimate was 2.3x too weak, and the wrong texture besides), so it is
+# reported: see far_off.
+FAR_OFF = (0.5, 2.0)
 
 # Below this luma factor the synthesised grain would be a faint fraction of the
 # table's -- too little to see, so in "auto" the film ships without any.
@@ -749,8 +753,55 @@ def decide_strength(
     luma, cb, cr = (1.0 if f is None else f for f in measured)
     if mode == "auto" and measured[0] is not None and luma < NEGLIGIBLE:
         return False, luma, cb, cr
-    luma = max(NEGLIGIBLE, min(MAX_FACTOR, luma))
-    return True, luma, min(MAX_FACTOR, cb), min(MAX_FACTOR, cr)
+    return True, max(NEGLIGIBLE, luma), cb, cr
+
+
+def far_off(luma: float) -> bool:
+    """Whether a film's luma factor says its grain estimate was far off (FAR_OFF)."""
+    return not FAR_OFF[0] <= luma <= FAR_OFF[1]
+
+
+def saturates(entry: Entry, luma: float, cb: float, cr: float) -> bool:
+    """Whether scaling `entry` pushes a scaling point past 255, where AV1's 8 bits
+    stop it (scale_table): the grain there comes out weaker than calibrated."""
+    factors = {"sY": luma, "sCb": cb, "sCr": cr}
+    for line in entry.body:
+        fields = line.split()
+        if fields and fields[0] in factors and len(fields) > 1:
+            points = fields[2:2 + 2 * int(fields[1])]
+            if any(int(v) * factors[fields[0]] > 255.5 for v in points[1::2]):
+                return True
+    return False
+
+
+# What calibration found, kept in the work directory by whichever step calibrates,
+# for the film's attachment (cuts.py): the factors it measured, the ones applied,
+# each measured scene's, and how many frames hit the 255 limit.
+CALIBRATION_FILE = "calibration.json"
+
+
+def keep_calibration(work: Path, measured: Sequence[float | None], keep: bool,
+                     film: Sequence[float], scenes: dict[int, Sequence[float]] | None = None,
+                     frames_at_255: int = 0) -> None:
+    """Write CALIBRATION_FILE; `scenes` maps a scene's first frame to its factors."""
+    def r(values: Sequence[float | None]) -> list[float | None]:
+        return [None if v is None else round(v, 3) for v in values]
+    data: dict[str, object] = {"measured": r(measured), "keep": keep, "film": r(film)}
+    if scenes:
+        data["scenes"] = {str(start): r(f) for start, f in sorted(scenes.items())}
+    if frames_at_255:
+        data["frames_at_255"] = frames_at_255
+    (work / CALIBRATION_FILE).write_text(json.dumps(data, separators=(",", ":")),
+                                         encoding="utf-8")
+
+
+def kept_calibration(work: Path) -> dict | None:
+    """CALIBRATION_FILE's contents, if a step wrote one."""
+    try:
+        data = json.loads((work / CALIBRATION_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def needs_probe(cfg: Config) -> bool:

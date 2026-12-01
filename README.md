@@ -1,8 +1,103 @@
 # autotranscode
 
-Transcodes a film library to AV1 with SVT-AV1, and puts the source's film grain
-back with AV1 grain synthesis, estimated frame by frame and checked against the
-source scene by scene. It drives tools that already do the hard parts well:
+Shrinks a film library to AV1 without losing the film grain. Encoders smooth
+grain away and leave a waxy picture; autotranscode encodes with SVT-AV1 at
+settings that keep texture, then measures, scene by scene, how much grain the
+encode lost, and puts it back with AV1 grain synthesis.
+
+| Film | Source | AV1 | Smaller |
+|---|---:|---:|---:|
+| 4K HDR, Blu-ray encode | 20.0 GB | 2.5 GB | 88% |
+| 1080p Blu-ray remux | 42.6 GB | 4.2 GB | 90% |
+| 1080p Blu-ray encode | 14.9 GB | 3.4 GB | 77% |
+| 1080p web release | 1.2 GB | 0.7 GB | 40% |
+
+Whole files, audio and subtitles included; web releases are compressed hard
+already and save the least. On excerpts of such films, `verify` finds 97-99% of
+the source's fine texture in the encode as played.
+It is a CPU encode at a slow preset: a 1080p film takes about 7 hours on an
+RK3588 board.
+
+## Try it on one film
+
+```bash
+git clone https://github.com/lukaszsobala/autotranscode && cd autotranscode
+./scripts/bootstrap.sh                 # builds the tools: long, once
+python3 -m venv .venv && .venv/bin/pip install -e .
+.venv/bin/autotranscode plan film.mkv  # what it would do, without encoding
+.venv/bin/autotranscode run film.mkv   # writes film.av1.mkv next to it
+```
+
+## Four public-domain examples
+
+Each image is one frame at 2x: the source, the AV1 encode decoded with its grain
+left out, and the encode as a player shows it. "Fine texture" is measured over the
+whole excerpt: how much of the source's pixel-level detail (what a 3x3 median
+filter removes) each version keeps.
+
+Film grain is drawn by the player. dav1d (mpv, VLC, desktop browsers) draws it;
+a hardware AV1 decoder may not, and then shows the flatter picture the grain
+was put back to hide.
+
+**Night of the Living Dead** (1968), two minutes of the 1080p Blu-ray (H.264,
+24 Mbps). 69% smaller with the default settings; fine texture 67% without the
+grain, 97% with it.
+
+![Night of the Living Dead: an eye and cheek in the source, the AV1 encode without grain, and as played](docs/grain-notld.png)
+
+*Without the grain the skin goes smooth. In this crop the grain put back is a
+little stronger than the source's (110%); over the excerpt it is 97%.*
+
+**Apollo 11** (NASA, 1969), 87 seconds of 16mm landing footage, a 720p MPEG-2
+transfer at 50 Mbps. 82% smaller; fine texture 81% without the grain, 96% with it.
+
+![Apollo 11: the lunar surface in the source, the AV1 encode without grain, and as played](docs/grain-apollo11.png)
+
+*The encode alone keeps most of the texture here, so the difference is small; the
+grain brings back the fine speckle on the surface.*
+
+**John F. Kennedy at Rice University** (NASA, 1962), one minute of 16mm colour
+film, a 720p ProRes 422 transfer. Fine texture 84% without the grain, 101% with it.
+The AV1 file is 98% smaller, which says more about ProRes, an editing format, than
+about AV1.
+
+![John F. Kennedy at Rice University: the source, the AV1 encode without grain, and as played](docs/grain-jfk.png)
+
+*Subtle again: the encode without grain is slightly softer on the face and hair.*
+
+**Charade** (1963, public domain in the US), one minute of the 4K disc (HEVC,
+96 Mbps). With the default settings autotranscode leaves it alone: the encode was
+heading for 8% smaller, below the 10% a film must save. With
+`grain.denoise_before_encode` on, which smooths the grain away before encoding and
+leaves all of it to synthesis, it is 30% smaller; fine texture 84% without the
+grain, 102% with it.
+
+![Charade: a payphone dial in the source, the AV1 encode without grain, and as played](docs/grain-charade.png)
+
+*The encode without grain is smooth and blotchy; as played, the grain is back at
+about the source's strength.*
+
+### The grain on its own
+
+The same crops of Night of the Living Dead and Charade, with the picture taken out
+and the difference amplified 8x. Left, the source minus the encode without grain:
+mostly the grain the encoder smoothed away. Right, the encode as played minus the
+encode without grain: exactly what the player adds.
+
+![Night of the Living Dead: the grain the encode lost next to the synthetic grain, amplified](docs/grain-only-notld.png)
+
+*Night of the Living Dead: about as strong as what was lost (2.4 against 2.2, RMS
+in 8-bit levels), but coarser and clumpier than the film's own, which is finer and sharper.*
+
+![Charade: the grain the encode lost next to the synthetic grain, amplified](docs/grain-only-charade.png)
+
+*Charade: a similar size of grain. AV1 builds its grain from a small repeating
+pattern, which shows here as a faint swirl. The left side also holds some of the
+dial's edges, where the encode differs from the source in more than grain.*
+
+## How it works
+
+It drives tools that already do the hard parts well:
 
 | Tool | What it does here |
 |---|---|
@@ -15,12 +110,8 @@ source scene by scene. It drives tools that already do the hard parts well:
 
 This repository is the policy layer: what to encode and with which settings, how
 grainy a film is, which audio to keep, what to do when a step fails, and how to
-stop and resume. [TECHNICAL.md](TECHNICAL.md) explains how it works and how the
+stop and resume. [TECHNICAL.md](TECHNICAL.md) has the details and how the
 settings were arrived at.
-
-Film grain is drawn by the player. dav1d (mpv, VLC, desktop browsers) draws it;
-a hardware AV1 decoder may not, and then shows the flatter picture the grain
-was put back to hide.
 
 ## Install
 
@@ -130,7 +221,8 @@ needs each film's source, checks the new file (tracks, packets, tags,
 chapters, length) before it replaces the old one, and leaves films whose grain
 is already current, so a regrain of a whole library can be stopped and started
 again. Every film keeps its scene cuts inside it, as a small attachment, so a
-later regrain does not need to find them again.
+later regrain does not need to find them again. The same attachment notes how
+the film was made: the encoder settings, the source, and the grain factors.
 
 ### Checking quality
 
