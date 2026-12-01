@@ -3,10 +3,12 @@
 # RK3588 boards included) or on macOS with Homebrew (Apple silicon or Intel).
 #
 # Nothing here is exotic; it is the sequence that turns a bare machine into one
-# where `autotranscode doctor` passes. Re-running it is safe.
+# where `autotranscode doctor` passes. Re-running it skips every stage whose tools
+# are already installed at the tested versions.
 #
-#   ./scripts/bootstrap.sh            # everything
-#   ./scripts/bootstrap.sh ffmpeg     # just one stage
+#   ./scripts/bootstrap.sh            # everything not yet installed
+#   ./scripts/bootstrap.sh ffmpeg     # just one stage, if not installed
+#   ./scripts/bootstrap.sh --force    # every stage (or those named), installed or not
 #
 # Stages: deps ffmpeg svtav1 vapoursynth lsmash av1an grav1synth svtfg scenechange verify
 #
@@ -100,21 +102,59 @@ manager."
   *) die "unsupported system: $(uname -s) (Linux and macOS only)" ;;
 esac
 
+# ffmpeg is Homebrew's, for its development headers (Av1an and grav1synth link
+# against libav*). The one autotranscode runs is jellyfin-ffmpeg, see `ffmpeg`.
+DEPS_BREW=(cmake nasm pkg-config git mkvtoolnix python@3.13 ffmpeg)
+DEPS_APT=(
+  build-essential cmake git yasm nasm pkg-config ca-certificates curl gnupg xz-utils
+  autoconf automake libtool
+  clang libclang-dev llvm-dev
+  libavformat-dev libavfilter-dev libavdevice-dev libavutil-dev libswscale-dev
+  zlib1g-dev mkvtoolnix python3 python3-dev python3-venv
+)
+
+deps_installed() {
+  if [[ $OS == mac ]]; then
+    brew list --formula "${DEPS_BREW[@]}" >/dev/null 2>&1
+    return
+  fi
+  local pkg
+  for pkg in "${DEPS_APT[@]}"; do
+    [[ $(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null) == installed ]] || return 1
+  done
+}
+
 stage_deps() {
   log "Installing build and runtime dependencies"
   if [[ $OS == mac ]]; then
-    # ffmpeg is Homebrew's, for its development headers (Av1an and grav1synth link
-    # against libav*). The one autotranscode runs is jellyfin-ffmpeg, see `ffmpeg`.
-    brew install cmake nasm pkg-config git mkvtoolnix python@3.13 ffmpeg
+    brew install "${DEPS_BREW[@]}"
     return
   fi
   as_root apt-get update
-  as_root apt-get install -y --no-install-recommends \
-    build-essential cmake git yasm nasm pkg-config ca-certificates curl gnupg xz-utils \
-    autoconf automake libtool \
-    clang libclang-dev llvm-dev \
-    libavformat-dev libavfilter-dev libavdevice-dev libavutil-dev libswscale-dev \
-    zlib1g-dev mkvtoolnix python3 python3-dev python3-venv
+  as_root apt-get install -y --no-install-recommends "${DEPS_APT[@]}"
+}
+
+JELLYFIN_LIST=/etc/apt/sources.list.d/jellyfin.sources.list
+
+# Whether an apt source other than ours already takes packages from Jellyfin's
+# repository, as Jellyfin's own installer and DietPi's set up.
+jellyfin_elsewhere() {
+  local file
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list \
+              /etc/apt/sources.list.d/*.sources; do
+    [[ -f $file && $file != "$JELLYFIN_LIST" ]] || continue
+    grep -qE '^[^#]*repo\.jellyfin\.org' "$file" && return 0
+  done
+  return 1
+}
+
+# Earlier versions wrote their own source even beside another, and apt then warned
+# "configured multiple times" on every update.
+tidy_jellyfin_source() {
+  [[ -e $JELLYFIN_LIST ]] && jellyfin_elsewhere || return 0
+  log "Removing ${JELLYFIN_LIST}: another apt source already has Jellyfin's repository"
+  # Not fatal: `update` runs this without a terminal, where sudo may not get a password.
+  as_root rm -f "$JELLYFIN_LIST" || warn "could not remove ${JELLYFIN_LIST}; remove it by hand"
 }
 
 # jellyfin-ffmpeg's portable build: two self-contained binaries, for systems its
@@ -169,20 +209,24 @@ stage_ffmpeg() {
     local pkg=""
     if [[ -n $codename && ($id == debian || $id == ubuntu) \
           && ($arch == arm64 || $arch == amd64) ]]; then
-      as_root install -d -m 0755 /etc/apt/keyrings
-      curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key \
-        | as_root gpg --dearmor --yes -o /etc/apt/keyrings/jellyfin.gpg
-      echo "deb [signed-by=/etc/apt/keyrings/jellyfin.gpg arch=${arch}] https://repo.jellyfin.org/${id} ${codename} main" \
-        | as_root tee /etc/apt/sources.list.d/jellyfin.sources.list >/dev/null
+      local ours=0
+      if ! jellyfin_elsewhere; then
+        ours=1
+        as_root install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key \
+          | as_root gpg --dearmor --yes -o /etc/apt/keyrings/jellyfin.gpg
+        echo "deb [signed-by=/etc/apt/keyrings/jellyfin.gpg arch=${arch}] https://repo.jellyfin.org/${id} ${codename} main" \
+          | as_root tee "$JELLYFIN_LIST" >/dev/null
+      fi
       # The pinned major, not the newest: a new major is a new toolchain, which
       # toolchain.toml moves to once it has been tried.
       if as_root apt-get update \
           && apt-cache show "jellyfin-ffmpeg${FFMPEG_MAJOR}" >/dev/null 2>&1; then
         pkg="jellyfin-ffmpeg${FFMPEG_MAJOR}"
       fi
-      if [[ -z $pkg ]]; then
+      if [[ -z $pkg && $ours == 1 ]]; then
         warn "Jellyfin's repository has no jellyfin-ffmpeg${FFMPEG_MAJOR} for ${id} ${codename}; removing it"
-        as_root rm -f /etc/apt/sources.list.d/jellyfin.sources.list
+        as_root rm -f "$JELLYFIN_LIST"
         as_root apt-get update
       fi
     fi
@@ -480,11 +524,56 @@ Next steps:
 EOF
 }
 
+# The stages whose tools are missing or not the tested versions, as `doctor` sees
+# them. Fails when it cannot tell: no Python 3.11 yet, no autotranscode package
+# beside this script (the Dockerfile's copy), no ffmpeg yet.
+stages_to_install() {
+  local root python
+  root=$(cd "$SCRIPT_DIR/.." && pwd)
+  [[ -f $root/autotranscode/versions.py ]] || return 1
+  python=$(find_python)
+  [[ -n $python ]] || return 1
+  ( cd "$root" && PATH="$HOME/.cargo/bin:$PREFIX/bin:$PATH" \
+      outside_venv "$python" -m autotranscode.versions 2>/dev/null )
+}
+
 main() {
-  local stages=("$@")
+  local all=(deps ffmpeg svtav1 vapoursynth lsmash av1an grav1synth svtfg scenechange verify)
+  local force=0 stages=() arg
+  for arg in "$@"; do
+    case "$arg" in
+      --force) force=1 ;;
+      -*)      die "unknown option: $arg" ;;
+      *)       [[ " ${all[*]} " == *" $arg "* ]] || die "unknown stage: $arg"
+               stages+=("$arg") ;;
+    esac
+  done
   if [[ ${#stages[@]} -eq 0 ]]; then
-    stages=(deps ffmpeg svtav1 vapoursynth lsmash av1an grav1synth svtfg scenechange verify)
+    stages=("${all[@]}")
   fi
+  [[ $OS == linux ]] && tidy_jellyfin_source
+
+  if [[ $force == 0 ]]; then
+    local needed kept=() skipped=()
+    if needed=$(stages_to_install); then
+      for stage in "${stages[@]}"; do
+        if [[ $stage == verify || " $needed " == *" $stage "* ]] \
+            || { [[ $stage == deps ]] && ! deps_installed; }; then
+          kept+=("$stage")
+        else
+          skipped+=("$stage")
+        fi
+      done
+      if [[ ${#skipped[@]} -gt 0 ]]; then
+        log "Already installed at the tested versions, skipped: ${skipped[*]} (--force installs them anyway)"
+      fi
+      [[ ${#kept[@]} -gt 0 ]] || { log "Nothing to do."; return; }
+      stages=("${kept[@]}")
+    else
+      log "Cannot tell what is installed yet; running every stage named"
+    fi
+  fi
+
   for stage in "${stages[@]}"; do
     case "$stage" in
       deps)       stage_deps ;;

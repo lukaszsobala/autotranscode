@@ -9,10 +9,12 @@ settings were judged on. This module is what tells the two apart.
 from __future__ import annotations
 
 import re
+import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import config, tools
 from .config import Config
 from .tools import Toolchain, ToolError
 from .util import log
@@ -204,3 +206,26 @@ def require(chain: Toolchain, cfg: Config, checks: list[Check] | None = None) ->
         "untested toolchain (set tools.versions = \"warn\" to run anyway):\n  - "
         + "\n  - ".join(problems)
     )
+
+
+def to_install(chain: Toolchain, pins: dict[str, Pin] | None = None) -> str:
+    """The bootstrap stages whose tools are missing or fail their pin, apt's
+    included: what scripts/bootstrap.sh installs when not told --force."""
+    return fixes(check(chain, pins), missing=True)
+
+
+def main() -> int:
+    """`python -m autotranscode.versions`, for bootstrap: print to_install's stages.
+    Fails when it cannot tell (no ffmpeg yet, a broken config); bootstrap then
+    runs every stage."""
+    try:
+        chain = tools.detect(config.load(config.default_path()))
+    except (ToolError, ValueError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(to_install(chain))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

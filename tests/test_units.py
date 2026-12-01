@@ -2407,7 +2407,7 @@ class TestToolchainVersions(unittest.TestCase):
     def test_the_manifest_is_complete(self):
         pins = versions.load()
         bootstrap = (Path(__file__).parent.parent / "scripts" / "bootstrap.sh").read_text()
-        stages = re.search(r"stages=\((deps [^)]*)\)", bootstrap).group(1).split()
+        stages = re.search(r"all=\((deps [^)]*)\)", bootstrap).group(1).split()
         for name, pin in pins.items():
             self.assertIn(pin.stage, stages, name)
         # Every tool versions.py reads has a pin; zimg is only built for VapourSynth.
@@ -2515,6 +2515,12 @@ class TestToolchainVersions(unittest.TestCase):
         versions.require(chain, config.Config(), checks)
         self.assertEqual(versions.fixes(checks), "vapoursynth lsmash")
         self.assertIn("UNKNOWN (not enforced)", versions.describe(checks))
+
+    def test_bootstrap_installs_only_what_is_missing_or_untested(self):
+        self.assertEqual(versions.to_install(tested_chain()), "")
+        chain = tested_chain(ffmpeg_version="7.1.2-Jellyfin", svtfg=None, mkvmerge=None)
+        # Apt's stages count here, unlike in `update`: mkvmerge comes with deps.
+        self.assertEqual(versions.to_install(chain), "deps ffmpeg svtfg")
 
     def test_run_refuses_an_untested_toolchain_before_any_film(self):
         with tempfile.TemporaryDirectory() as tmp:

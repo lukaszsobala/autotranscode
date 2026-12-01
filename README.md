@@ -44,8 +44,9 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 Every version comes from [autotranscode/toolchain.toml](autotranscode/toolchain.toml):
 one release, one tested toolchain. `run` refuses tools that differ from it
 (`[tools] versions = "warn"` runs anyway), and `autotranscode update` moves both
-forward together. On macOS, Homebrew's ffmpeg puts its own SVT-AV1 on `PATH`;
-set `paths.svtav1encapp` to the pinned build.
+forward together. Run again, the script skips whatever is already installed at
+those versions; `--force` installs it anyway. On macOS, Homebrew's ffmpeg puts its
+own SVT-AV1 on `PATH`; set `paths.svtav1encapp` to the pinned build.
 
 On another Linux distribution, install the build tools, mkvtoolnix and Python
 3.11+ yourself; the script's other stages use no package manager. The package
