@@ -279,6 +279,22 @@ class TestFlatMeasure(unittest.TestCase):
         self.assertAlmostEqual(present(white.correlation(0)), 0.0, delta=0.05)
         self.assertAlmostEqual(present(soft.correlation(0)), 0.5, delta=0.05)
 
+    def test_a_block_the_encode_shifted_or_tilted_lost_no_grain(self):
+        blocks = texture.flat_blocks(self.base)
+        y, x = np.mgrid[0:256, 0:256].astype(np.float32)
+        shifted = self.base.copy()
+        for n, (by, bx) in enumerate(blocks):
+            # each block a little brighter or darker, some tilted: not grain
+            shifted[by:by + 32, bx:bx + 32] += (n % 5 - 2) + 0.05 * (x[:32, :32] - 16) * (n % 2)
+        offset = texture.frame_sums(planes(shifted), planes(self.base), None, blocks)
+        self.assertAlmostEqual(present(offset.rms(0)), 0.0, delta=0.01)
+        # with grain on top, the grain alone is measured
+        both = texture.frame_sums(planes(shifted + self.white), planes(self.base), None, blocks)
+        alone = texture.frame_sums(planes(self.base + self.white), planes(self.base), None, blocks)
+        self.assertAlmostEqual(present(both.rms(0)), present(alone.rms(0)), places=3)
+        self.assertAlmostEqual(present(both.correlation(0)), present(alone.correlation(0)),
+                               places=3)
+
     def test_sums_add_up(self):
         a = texture.Sums([1, 1, 1], [1.0] * 3, [2.0] * 3, [0.0] * 3, [0.0] * 3, [0.0] * 3, 2)
         a.add(texture.Sums([1, 1, 1], [3.0] * 3, [1.0] * 3, [0.0] * 3, [0.0] * 3, [0.0] * 3, 3))

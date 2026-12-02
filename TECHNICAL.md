@@ -384,8 +384,9 @@ total grain, the median removes 38% of NOTLD's own, 28% of SvtFgEssential's and
 63% of lag 1's. So strength is now matched on total grain, in flat areas: in
 each window the flattest quarter of 32x32 blocks (by the spread of the encode
 without grain), kept from near black and white where grain clips. What the
-encode lost there (source minus encode without grain) is matched by what the
-synthetic grain adds (with minus without). Against that ground truth, the factor
+encode lost there (source minus encode without grain, each block's mean and
+gradient taken out) is matched by what the synthetic grain adds (with minus
+without, likewise). Against that ground truth, the factor
 each whole-frame filter asked for:
 
 | | flat areas | 3x3 median | minus a Gaussian blur, σ 1 | σ 2 | σ 3 |
@@ -414,8 +415,10 @@ flat to measure.
 **What it guards against.**
 
 - *Grain or none.* A film gets no grain, in `"auto"`, only when its encode lost
-  none in flat areas. A chroma plane gets none when it lost less than half a
-  10-bit step (rms), which is rounding: a black-and-white film's. Otherwise the
+  none in flat areas. A chroma plane gets none when it lost less than 0.5 (rms,
+  10-bit), as a black-and-white film's does (0.01-0.04): at `scaling_shift` 11
+  AV1 draws nothing below a scaling of 3 and 0.1-0.3 at 3-4, so grain that weak
+  cannot be drawn to measure. Otherwise the
   lost grain is put back at its own strength, however weak, since calibration
   matches it. There used to be a cutoff, at 1.5 (rms, 10-bit) of lost luma
   grain, and before it x0.15 of the estimate. Neither was measured, and grain
@@ -435,6 +438,18 @@ flat to measure.
   block about 16), so a frame of foliage measures nothing. A scene with fewer than
   16 flat blocks takes the film's measure; a film with none takes the estimate's
   own texture (`apply_estimate`).
+- *Offsets taken for grain.* An encode shifts a flat block's brightness a little,
+  or bends a gradient across it, and the difference from the source then holds
+  more than grain. With one mean taken out over all blocks, that counted as lost
+  grain: on seven grainy 1080p films it was 1-5% of luma's but 10-20% of
+  chroma's (0.5-0.9 rms, 10-bit, about the chroma cutoff itself), and it made the
+  grain look coarser (neighbour correlation 0.70 where it was 0.59). So each
+  block's mean and gradient are taken out first (`texture.detrended`). Measured
+  so, the lost grain agrees with the source's texture energy less the
+  encode's (which no offset reaches) within 3% in luma and 5% in chroma. Where
+  the encode keeps texture of its own the two part: on a 4K web release, 1.27
+  against 1.07 in luma, its Cr 0.44 where it read 0.64 before, below the chroma
+  cutoff.
 - *Frames out of step.* If the source's frames are one off the encode's (a
   stream-copied excerpt that starts with frames ffmpeg drops), the difference is
   motion: on Charade a frame's offset turned 9.9 of grain into 16.7. Each window's
