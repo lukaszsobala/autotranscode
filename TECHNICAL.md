@@ -403,11 +403,12 @@ lowers `scaling_shift` instead, each step doubling what a point means. The
 measured and drawn correlations go into the film's notes with the factors.
 
 Over the README's four public-domain excerpts, measured on every 48th frame of
-the finished files, the grain put back in flat areas was 101% (Night of the
-Living Dead), 94% (Apollo 11), 96% (JFK) and 105% (Charade) of the grain lost.
+the finished files, the grain put back in flat areas was 102% (Night of the
+Living Dead), 94% (Apollo 11), 97% (JFK) and 105% (Charade) of the grain lost.
 Calibration scales the estimate's brightness curve but never reshapes it, and on
-Charade it shows: about right in dark areas (106%), up to a third strong in
-mid-grey ones (119-135%).
+Charade it shows: 102% in the darkest flat areas (10-bit luma 64-127, 79% of what
+was measured), 108% at 128-191 and 120% at 192-255. Too few brighter areas were
+flat to measure.
 
 **What it guards against.**
 
