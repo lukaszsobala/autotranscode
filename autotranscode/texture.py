@@ -389,32 +389,33 @@ def frame_sums(source: list[np.ndarray] | None, base: list[np.ndarray],
     for plane in range(3):
         step = 1 if plane == 0 else 2
         size = BLOCK // step
-
-        def tiles(picture: np.ndarray) -> np.ndarray:
-            return np.stack([picture[y // step:y // step + size, x // step:x // step + size]
-                             for y, x in blocks]).astype(np.float32)
-
-        ref = tiles(base[plane])
+        corners = [(y // step, x // step) for y, x in blocks]
+        ref = tiles(base[plane], corners, size)
         if source is not None:
-            d = detrended(tiles(source[plane]) - ref)
+            d = detrended(tiles(source[plane], corners, size) - ref)
             out.lost[plane] += float((d * d).sum())
             out.lost_mean[plane] += float(d.sum())
             out.right[plane] += float((d[:, :, 1:] * d[:, :, :-1]).sum()) * size / (size - 1)
             out.down[plane] += float((d[:, 1:, :] * d[:, :-1, :]).sum()) * size / (size - 1)
             out.count[plane] += d.size
         if grainy is not None:
-            g = detrended(tiles(grainy[plane]) - ref)
+            g = detrended(tiles(grainy[plane], corners, size) - ref)
             out.added[plane] += float((g * g).sum())
             out.added_count[plane] += g.size
     return out
 
 
-def detrended(tiles: np.ndarray) -> np.ndarray:
+def tiles(picture: np.ndarray, corners: list[tuple[int, int]], size: int) -> np.ndarray:
+    """The size x size pieces of `picture` at `corners`, as (blocks, size, size)."""
+    return np.stack([picture[y:y + size, x:x + size] for y, x in corners]).astype(np.float32)
+
+
+def detrended(blocks: np.ndarray) -> np.ndarray:
     """(blocks, n, n) tiles less each one's mean and least-squares gradient."""
-    n = tiles.shape[-1]
+    n = blocks.shape[-1]
     ramp = np.arange(n, dtype=np.float32) - (n - 1) / 2
     norm = float((ramp ** 2).sum() * n)
-    d = tiles - tiles.mean(axis=(1, 2), keepdims=True)
+    d = blocks - blocks.mean(axis=(1, 2), keepdims=True)
     gx = (d * ramp[None, None, :]).sum(axis=(1, 2)) / norm
     gy = (d * ramp[None, :, None]).sum(axis=(1, 2)) / norm
     return d - gx[:, None, None] * ramp[None, None, :] - gy[:, None, None] * ramp[None, :, None]

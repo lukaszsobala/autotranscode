@@ -281,7 +281,7 @@ class TestFlatMeasure(unittest.TestCase):
 
     def test_a_block_the_encode_shifted_or_tilted_lost_no_grain(self):
         blocks = texture.flat_blocks(self.base)
-        y, x = np.mgrid[0:256, 0:256].astype(np.float32)
+        _, x = np.mgrid[0:256, 0:256].astype(np.float32)
         shifted = self.base.copy()
         for n, (by, bx) in enumerate(blocks):
             # each block a little brighter or darker, some tilted: not grain
