@@ -402,7 +402,7 @@ one frame per frame). For a file flagged wrongly, name the field order
 
 ```bash
 python3 -m unittest discover -s tests     # stdlib only
-scripts/release.sh X.Y.Z --push           # test, tag, push; see TECHNICAL.md
+scripts/release.sh X.Y.Z                  # release, by pull request; see TECHNICAL.md
 ```
 
 ## License

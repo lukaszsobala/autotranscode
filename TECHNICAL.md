@@ -1087,12 +1087,14 @@ and installs it by fast-forwarding the checkout's branch to the tag. Commits on
 `main` after the last release reach no machine until the next one, so `main` can
 carry unfinished work.
 
-`scripts/release.sh X.Y.Z` cuts one: from a clean `main` that is not behind
-`origin/main`, with X.Y.Z above the last release, it sets `__version__`, runs the
-tests (and stops if they fail), commits, and tags, with the tools that changed
-since the last release in the tag's message. `--push` pushes `main` and the tag
-and, with `gh` installed, makes a GitHub release page from the same text. The tag
-is what counts; the page is for people.
+A release reaches `main` by pull request. On its branch, clean and not behind
+`origin/main`, `scripts/release.sh X.Y.Z` checks that X.Y.Z is above the last
+release, sets `__version__`, runs the tests (and stops if they fail) and commits.
+Once the pull request is merged, `scripts/release.sh X.Y.Z --publish NOTES.md` on an
+up-to-date `main` runs the tests again, tags, with the tools that changed since the
+last release in the tag's message, pushes the tag and makes the GitHub release page
+from NOTES.md and that list of tools. The tag is what counts; the page is for
+people.
 
 ### How a queued update is installed
 
