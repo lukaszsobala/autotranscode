@@ -46,9 +46,10 @@ source's, plane by plane, and the table rescaled to match — in seconds, since 
 the stream headers are rewritten. SVT's colour grain came out twice as strong as the
 source's and showed as speckle until this step existed.
 
-The picture is **not** denoised before encoding by default. Denoising first saves
-the bits the encoder would spend on grain, and costs detail the encoder would have
-kept: how much of each depends on the source. Measured on excerpts, each encoded
+The picture is denoised before encoding when the grain probe scores the film below
+`grain.threshold_db` (44 dB), at a strength picked from that score. Denoising first
+saves the bits the encoder would spend on grain, and costs detail the encoder would
+have kept: how much of each depends on the source. Measured on excerpts, each encoded
 both ways with the production settings (sizes are the video stream; low-pass PSNR
 is verify's, luma blurred at σ 2 against the source; the denoiser is what the grain
 probe chose):
@@ -66,10 +67,36 @@ probe chose):
 So it trades detail for size, and the excerpts that shrank most lost the most: a
 quarter smaller for 1.9 and 2.6 dB of low-pass PSNR. On the 4K HDR film SVT-AV1
 had already discarded the grain at every CRF from 22 to 32, and denoising saved
-nothing. `grain.denoise_before_encode` turns it on, for a smaller file at some
-cost in detail. (Charade's 4K excerpt is 5% smaller encoded plainly and 29%
-denoised: a source that a plain encode cannot shrink enough may pass the size
-checks only this way.)
+nothing. (Charade's 4K excerpt is 5% smaller encoded plainly and 29% denoised: a
+source that a plain encode cannot shrink enough may pass the size checks only this
+way.)
+
+What settled it was the darkest two 30-second stretches of eleven 1080p films,
+encoded at dark bias 50 with and without the denoise, with sizes as a percentage of
+bias 100's and the probe's score on the whole film:
+
+| film | probe | plain | denoised | seen |
+|---|---|---|---|---|
+| Film J | 40.2 dB | 85% | 81% | nothing |
+| Film K | 40.5 dB | 76% | 60% | nothing |
+| Film B | 41.2 dB | 85% | 72% | nothing |
+| Film L, remux | 41.5 dB | 80% | 71% | nothing |
+| Film A | 41.5 dB | 85% | 80% | nothing |
+| Film M | 43.2 dB | 80% | 61% | nothing |
+| Film N | 43.3 dB | 89% | 89% | nothing |
+| Film O, remux | 43.4 dB | 85% | 80% | nothing |
+| Film P | 44.3 dB | 87% | 76% | nothing |
+| Film Q, remux | 44.7 dB | 92% | 92% | blocks |
+| Film R (digital), remux | 46.3 dB | 93% | 91% | detail lost |
+
+Nothing was lost to the eye in the eight below 44 dB, compared frame by frame at
+the frames where denoised and plain differed most: shadows a little smoother, and
+near-black a quarter of a code value off. Above it the denoise did harm: Film Q's
+fast dark asteroid pass came out in a grid of blocks that the grain had hidden, and
+the digital film lost fine detail (low-pass 57.1 → 55.3 dB) for 2 points. So the
+threshold, a guess from synthetic patterns, happens to fall in the right place on
+these films; but the scale is narrow, and Film P, just above it, would have
+gained 11 points.
 
 Two constraints shaped the implementation:
 
@@ -559,10 +586,11 @@ to run anyway: windows are summed in the order they finish).
 
 `measure` scores each file by the mean PSNR between it and a reference-denoised
 copy; lower means more grain. Only `grain.estimator = "grav1synth"` and
-`grain.denoise_before_encode` still use it. On the one real film measured end to
-end, a visibly grainy 4K HDR title, it scored 46.0 dB and called the film clean
-against the default 44 threshold: hqdn3d leaves structure that survives any
-encode, so the score barely moves with grain.
+`grain.denoise_before_encode`, on by default, still use it. A visibly grainy 4K
+HDR title scored 46.0 dB and was called clean against the default 44 threshold:
+hqdn3d leaves structure that survives any encode, so the score moves little with
+grain. On eleven 1080p films it still ranked them usefully, from 40.2 dB for heavy
+35mm grain to 46.3 for a digital film (see the denoise table above).
 
 ## Pipeline
 
@@ -651,7 +679,7 @@ at another:
 | source | CRF | variance boost | dark bias | ac-bias | temporal filter |
 |---|---|---|---|---|---|
 | 4K | 30 | 2 | off | 1 | 1 (weak) |
-| 1080p | 29 | off | 100 | 1 | 1 (weak) |
+| 1080p | 29 | off | 50 | 1 | 1 (weak) |
 | 720p | 27 | off | off | off | default |
 | 576p and below | 23-25.75 | off | off | off | default |
 
@@ -663,9 +691,25 @@ at another:
   blocks in a dark scene at CRF 32, and neither more bits nor variance boost fixed
   it. Bias 100 at CRF 37 did, for 1.32x the size of CRF 32 without the bias. Bias
   25 or 50, at the lower CRFs needed to match it in that scene, cost more. The
-  bias works on whole frames, so a dim film pays for it on most of them. At the
-  CRF 1080p has now it still matters: that scene was blocky with bias 50 at CRF
-  30, and with 100 at CRF 32.
+  bias works on whole frames, so a dim film pays for it on most of them.
+
+  Those judgements were made without grain synthesis. With synthesised grain
+  drawn over the encode, CRF 29, the two darkest 30-second stretches of eleven
+  1080p films (x264 encodes and Blu-ray remuxes, from 1963 black and white to a
+  2021 digital production) settled it at 50:
+
+  | bias | size vs 100, median (range) | blocking |
+  |---|---|---|
+  | 100 | 100% | none |
+  | 50 | 85% (76-93%) | none |
+  | 35 | 73-89% (three scenes) | the asteroid pass |
+  | 0 | 56% (36-78%) | three films |
+
+  The three at 0: the original red wall, a blue-black shadow (visible brightened
+  3x, faint at 1.6x), and a fast dark asteroid pass in a remux, a 64-pixel grid
+  faintly visible even unbrightened. 50 looked like 100 in all three. The saving
+  is largest where the bias cost most, on grainy and dim films (bias 0 took one to
+  36% of 100's size), and smallest on clean ones.
 - **ac-bias and a weak temporal filter** (`encode.ac_bias`, `encode.tf_strength`)
   finished the job variance boost started on the 4K film's fog, which it had
   left blotched: grain smeared into patches tens of pixels across, some of them

@@ -2287,7 +2287,7 @@ class TestDarkBias(unittest.TestCase):
 
     def test_only_1080p_gets_it_by_default(self):
         self.assertEqual([self.bias_at(w) for w in (3840, 1920, 1280, 720)],
-                         [None, "100", None, None])
+                         [None, "50", None, None])
 
     def test_one_number_applies_everywhere(self):
         cfg = config.Config()
@@ -2976,6 +2976,8 @@ class TestGrainCalibration(unittest.TestCase):
 
     def test_the_old_probe_only_runs_where_its_denoiser_still_matters(self):
         cfg = config.Config()
+        self.assertTrue(grain.needs_probe(cfg))     # the denoise is on by default
+        cfg.grain.denoise_before_encode = False
         self.assertFalse(grain.needs_probe(cfg))
         cfg.grain.estimator = "grav1synth"
         self.assertTrue(grain.needs_probe(cfg))
@@ -3725,6 +3727,8 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
         self.assertNotEqual(before[0], pipeline.size_key(self.cfg, self.chain))
 
     def test_grain_sampling_does_not_invalidate_an_estimate(self):
+        # Without a denoise: the sampling then feeds only the grain table.
+        self.cfg.grain.denoise_before_encode = False
         before = (pipeline.size_key(self.cfg, self.chain),
                   pipeline.settings_key(self.cfg, self.chain))
         self.cfg.grain.samples, self.cfg.grain.sample_seconds = 20, 5
@@ -3755,6 +3759,8 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
                               .encode()).hexdigest()[:16]
 
     def test_estimates_from_before_the_sampling_left_still_count(self):
+        # Those digests were all made without a denoise, then the default.
+        self.cfg.grain.denoise_before_encode = False
         a, b, c, _ = self.files
         self._guess(a, 2000, 1000, 1, settings=self._digest_before_sampling_left(4, 2))
         self._guess(b, 2000, 1000, 1, settings=self._digest_before_sampling_left(6, 3))
@@ -3765,6 +3771,7 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
         self.assertIsNone(self.ledger.guess(c, keys))      # never shipped
 
     def test_a_no_saving_skip_from_before_the_sampling_left_still_counts(self):
+        self.cfg.grain.denoise_before_encode = False
         old = self._digest_before_sampling_left(4, 2, savings=True)
         self.assertIn(old, pipeline.settings_keys(self.cfg, self.chain))
         self.cfg.encode.crf = 25
@@ -3962,7 +3969,7 @@ class TestGrainStepResumes(unittest.TestCase):
 
     def test_a_failed_table_is_tried_again(self):
         with unittest.mock.patch.object(grain, "build_table", lambda *_args: None):
-            self.assertEqual(self._step(), (None, None))
+            self.assertIsNone(self._step()[1])
         self._step()
         self.assertEqual(self.built, 1)
 

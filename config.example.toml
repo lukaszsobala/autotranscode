@@ -134,11 +134,12 @@ crf_max_drop = 7.0       # never further below `crf` than this
 
 # Dark bias, 0-100: a lower QP for dark frames, the darker the lower. It fixed
 # shadows smearing into blocks on a grainy 1080p film where more bits and variance
-# boost did not. At CRF 30 that dark scene still blocked with 50, so 100 it is.
+# boost did not. Under synthesised grain, 50 kept the darkest scenes of eleven
+# 1080p films clean where 0 blocked in three; 100 cost 1.2x the size of 50.
 # It acts on whole frames, so a dim film pays for it on most of them.
 [encode.luminance_qp_bias]
 3000 = 0
-1700 = 100
+1700 = 50
 1100 = 0
 
 # ac-bias, 0-8, keeps texture and grain from flattening; tf strength, 0-4 or -1
@@ -179,15 +180,18 @@ analysis = "sampled"
 samples = 10           # excerpts for the grain table and its calibration
 sample_seconds = 3
 
+# Denoise before the encode, for films scoring below threshold_db; grain synthesis
+# puts the grain back. Smaller files from grainy films for a little fine detail.
+denoise_before_encode = true
 denoise_filter = "hqdn3d"
 denoise_strength = "auto"    # "auto" picks from the measured score; or set e.g. "hqdn3d=1.4:1.0:6:6"
 
 # Mean PSNR in dB between a file and a reference-denoised copy of itself. Lower means
 # more grain. Files scoring BELOW this take the denoise + grain-synthesis route.
 #
-# CALIBRATE THIS. The default came from synthetic test patterns, which score higher
-# than real footage. Run `autotranscode measure` over a handful of titles you know to
-# be clean and a handful you know to be grainy, and put the threshold between them.
+# The default came from synthetic test patterns. On eleven real 1080p films grainy
+# 35mm scored 40-43.4, lightly grainy film 44.3-44.7 and a digital film 46.3. Run
+# `autotranscode measure` over titles of your own to see where yours fall.
 threshold_db = 44.0
 
 keep_table = true            # keep the generated .tbl next to the work dir for inspection

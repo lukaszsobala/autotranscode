@@ -37,6 +37,10 @@ pixel-level detail (what a 3x3 median filter removes) the encode keeps on its
 own. "Grain put back" compares, in the flattest parts of every frame, the grain
 the player adds with the grain the encode lost: 100% is the same strength.
 
+The numbers were measured with version 0.4.3's settings. Since then 1080p's dark
+bias is halved and films the grain probe finds grainy are denoised before
+encoding, both of which make files smaller.
+
 Film grain is drawn by the player. dav1d (mpv, VLC, desktop browsers) draws it;
 a hardware AV1 decoder may not, and then shows the flatter picture the grain
 was put back to hide.
@@ -69,11 +73,11 @@ format, than about AV1.
 *Subtle again: the encode without grain is slightly softer on the face and hair.*
 
 **Charade** (1963, public domain in the US), one minute of the 4K disc (HEVC,
-96 Mbps). With the default settings autotranscode leaves it alone: the encode was
-heading for 8% smaller, below the 10% a film must save. With
-`grain.denoise_before_encode` on, which smooths the grain away before encoding and
-leaves all of it to synthesis, it is 30% smaller; fine texture 83% without the
-grain; grain put back 105%.
+96 Mbps). Encoded plainly it was heading for 8% smaller, below the 10% a film
+must save, and autotranscode left it alone. Denoised before encoding
+(`grain.denoise_before_encode`, for films the grain probe scores as grainy), which
+smooths the grain away and leaves all of it to synthesis, it is 30% smaller; fine
+texture 83% without the grain; grain put back 105%.
 
 ![Charade: a payphone dial in the source, the AV1 encode without grain, and as played](docs/grain-charade.png)
 
