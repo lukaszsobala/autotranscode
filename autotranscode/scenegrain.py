@@ -31,15 +31,21 @@ import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import numpy as np
-
-from . import essential, grain, texture, verify
+from . import essential, grain, verify
 from .config import Config
 from .encode import frame_times
 from .probe import MediaInfo
 from .tools import Toolchain
 from .util import Children, CommandError, child_env, log, run
+
+if TYPE_CHECKING:
+    # Imported where lag-1 texture runs: numpy may be missing until a run installs
+    # it (pydeps.py), and every command must start without it.
+    import numpy as np
+
+    from . import texture
 
 # Frames of measurement that count as much as the film's factor: a scene with
 # this many measured frames takes half its own factor and half the film's (in
@@ -432,6 +438,10 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
     the windows measured. Against the source, a window whose frames do not line up
     with the encode's (texture.aligned) is left out: its difference would be
     motion, not grain."""
+    import numpy as np
+
+    from . import texture
+
     width, height = size[0] // 2 * 2, size[1] // 2 * 2
     if source is not None:
         source_times = frame_times(chain, source)
@@ -743,6 +753,8 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
     """`apply` with lag-1 texture (texture.py): the source's grain measured in
     flat areas of each scene for its texture, the table made lag 1 with chosen
     seeds, then its strength matched to the source's in the same areas."""
+    from . import texture
+
     entries = essential.load(table)
     stream = read_stream(chain, base)
     if len(entries) != len(stream.stamps):

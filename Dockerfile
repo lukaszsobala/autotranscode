@@ -54,14 +54,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=build /opt/autotranscode /opt/autotranscode
 COPY scripts/bootstrap.sh autotranscode/toolchain.toml /tmp/
 # jellyfin-ffmpeg from Jellyfin's repository, by the same stage a native install
-# uses; then the libraries the built tools need, Python, mkvtoolnix, and the time
-# zones that TZ names, for log times in local time. tini is
+# uses; then the libraries the built tools need, Python and numpy, mkvtoolnix, and
+# the time zones that TZ names, for log times in local time. tini is
 # PID 1: it passes `docker stop`'s SIGTERM on, which autotranscode turns into a
 # checkpoint, and reaps the processes Av1an leaves behind.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
  && PREFIX=/usr/local /tmp/bootstrap.sh ffmpeg \
- && apt-get install -y --no-install-recommends python3 mkvtoolnix tini tzdata \
+ && apt-get install -y --no-install-recommends python3 python3-numpy mkvtoolnix tini tzdata \
       $(cat /opt/autotranscode/runtime-packages) \
  && apt-get purge -y --auto-remove curl gnupg \
  && rm -rf /var/lib/apt/lists/* /tmp/bootstrap.sh /tmp/toolchain.toml

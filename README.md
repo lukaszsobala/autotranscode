@@ -167,6 +167,7 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 | Av1an, grav1synth (patched), av-scenechange | `cargo install` | Av1an from Homebrew; the others `cargo install` |
 | SvtFgEssential | built from SVT-AV1-Essential's source | the same |
 | mkvtoolnix, Python 3.11+ | apt | Homebrew |
+| numpy | `pip install -e .`, or a run installs it into the venv | the same |
 
 Every version comes from [autotranscode/toolchain.toml](autotranscode/toolchain.toml):
 one release, one tested toolchain. `run` refuses tools that differ from it

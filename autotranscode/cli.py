@@ -19,6 +19,7 @@ from . import (
     grain,
     pipeline,
     probe,
+    pydeps,
     regrain,
     sample,
     tools,
@@ -243,6 +244,11 @@ def cmd_doctor(cfg: config.Config, chain: tools.Toolchain) -> int:
         print("All prerequisites satisfied.")
     if not chain.has_grain_pipeline:
         print("Note: grain pipeline unavailable; encoding will proceed without it.")
+    elif pydeps.needs_numpy(cfg) and not pydeps.have_numpy():
+        print("Note: numpy is not installed; lag-1 grain texture needs it. "
+              + ("A run installs it into this virtual environment, or: "
+                 if pydeps.in_venv() else "Without it, grain is drawn with the estimate's "
+                 "texture. To install it: ") + pydeps.advice())
     if broken := unusable_locale_vars():
         # Not fatal, and deliberately not an error: runs are unaffected because
         # every child gets LC_ALL forced. Say so anyway, because by-hand commands
@@ -540,6 +546,8 @@ def main(argv: list[str] | None = None) -> int:
             except tools.ToolError as exc:
                 log.error("%s", exc)
                 return 2
+        if not args.dry_run:
+            pydeps.ensure_texture(cfg)
         try:
             return regrain.main(cfg, chain, args.inputs, dry_run=args.dry_run,
                                 force=args.force)
@@ -596,6 +604,8 @@ def _run(args: argparse.Namespace, cfg: config.Config, chain: tools.Toolchain) -
 
     if not args.dry_run and (note := update.queued_note(cfg)):
         log.info("%s", note)
+    if not args.dry_run:
+        pydeps.ensure_texture(cfg)  # after an update from 0.4.2, numpy may be missing
     started = pipeline.under_way(sources, cfg)
     sources, estimated = pipeline.by_estimate(sources, ledger, cfg, chain, started)
     if started:
