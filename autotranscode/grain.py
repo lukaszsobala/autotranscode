@@ -339,8 +339,13 @@ def frame_grain_params(chain: Toolchain, path: Path) -> list[dict]:
     return frames
 
 
+class EstimateFailed(CommandError):
+    """SVT-AV1's grain estimate did not run: nothing is known about the grain."""
+
+
 def estimate_with_svt(info: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> Path | None:
     """A grain table from SVT-AV1's own estimate, made on the grain samples alone.
+    None when it found no grain in them; EstimateFailed when it did not run.
 
     The samples are encoded with --film-grain, which makes SVT estimate the grain
     of every frame; ffmpeg reads those parameters back, and the most typical
@@ -348,8 +353,7 @@ def estimate_with_svt(info: MediaInfo, chain: Toolchain, cfg: Config, work: Path
     minutes where --film-grain on the whole film doubles a day-long encode.
     """
     if not chain.svtav1encapp:
-        log.warning("SvtAv1EncApp unavailable; skipping grain table")
-        return None
+        raise EstimateFailed(["SvtAv1EncApp"], 127, "SVT grain estimate: SvtAv1EncApp unavailable")
     times = sample_times(info.duration, cfg.grain.samples, cfg.grain.sample_seconds)
     log.info("grain estimate (SVT-AV1): %d samples x %ds", len(times), cfg.grain.sample_seconds)
     clip = _extract_lossless(info, chain, cfg, times, work)
@@ -371,12 +375,14 @@ def estimate_with_svt(info: MediaInfo, chain: Toolchain, cfg: Config, work: Path
             encoder = subprocess.run(compress, stdin=source.stdout, capture_output=True,
                                      text=True, errors="replace", env=env)
         if encoder.returncode != 0:
-            log.warning("SVT grain estimate failed: %s", encoder.stderr.strip()[-300:])
-            return None
+            raise EstimateFailed(compress, encoder.returncode, encoder.stderr)
         frames = frame_grain_params(chain, ivf)
-    except (CommandError, OSError) as exc:
-        log.warning("SVT grain estimate failed: %s", str(exc)[:300])
-        return None
+    except EstimateFailed:
+        raise
+    except CommandError as exc:
+        raise EstimateFailed(exc.argv, exc.returncode, exc.stderr) from exc
+    except OSError as exc:
+        raise EstimateFailed(compress, 1, str(exc)) from exc
     finally:
         clip.unlink(missing_ok=True)
     ivf.unlink(missing_ok=True)
@@ -407,7 +413,11 @@ def build_table(
     if cfg.grain.estimator in {"svt", "svtfg"}:
         # "svtfg" makes its table after the encode (pipeline.film_grain); here,
         # only ever as the fallback from samples.
-        return estimate_with_svt(info, chain, cfg, work)
+        try:
+            return estimate_with_svt(info, chain, cfg, work)
+        except EstimateFailed as exc:
+            log.warning("SVT grain estimate failed: %s", exc.stderr.strip()[-300:])
+            return None
     if report is None:
         raise ValueError("the grav1synth estimator needs the grain probe's report")
 

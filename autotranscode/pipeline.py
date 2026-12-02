@@ -549,10 +549,14 @@ def _keep_scenes(scene_list: Path, muxed: Path, chain: Toolchain, work: Path,
 
 def _sampled_grain(read: MediaInfo, base: Path, chain: Toolchain, cfg: Config,
                    work: Path) -> tuple[Path, Path | None]:
-    """The "svt" estimator's table, from samples, applied and calibrated as one."""
+    """The "svt" estimator's table, from samples, applied and calibrated as one.
+
+    An estimate that fails (grain.EstimateFailed) fails the film, as any grain tool
+    does after the encode: going on would ship it without grain, and in `regrain`
+    take the grain out of a finished film. Finding no grain is an answer."""
     table = grain.estimate_with_svt(read, chain, cfg, work)
     if table is None:
-        log.warning("  no grain table; the film goes without grain")
+        log.warning("  no grain found in the samples; the film goes without grain")
         return base, None
     grainy = work / "grainy.mkv"
     grain.apply_table(base, table, chain, grainy)
@@ -815,7 +819,10 @@ def _grain_step(
     if grain.needs_probe(cfg):
         report = grain.measure(read, chain, cfg, work)
         log.info("  %s", report.describe(denoising=cfg.grain.denoise_before_encode))
-        grainy = report.grainy
+        # The "svt" estimator does not need the denoiser the probe chose. The score
+        # then decides only the denoise; whether the film gets grain is for
+        # calibration to say (see grain.decide_strength).
+        grainy = report.grainy or cfg.grain.estimator != "grav1synth"
     if dry_run:
         return report, None
     if grainy and with_table:

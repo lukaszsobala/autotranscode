@@ -3973,6 +3973,17 @@ class TestGrainStepResumes(unittest.TestCase):
         self._step()
         self.assertEqual(self.built, 1)
 
+    def test_the_score_decides_the_denoise_and_not_the_svt_table(self):
+        clean = GrainReport(48.0, [48.0], [1.0], grainy=False, denoise_filter="")
+        for estimator, tables in (("svt", 1), ("grav1synth", 0)):
+            with self.subTest(estimator), \
+                    unittest.mock.patch.object(grain, "measure", lambda *_args: clean):
+                self.built = 0
+                self.cfg.grain.estimator = estimator
+                report, table = self._step()
+                self.assertEqual(present(report).denoise_filter, "")
+                self.assertEqual((self.built, table is not None), (tables, bool(tables)))
+
     def test_the_probe_alone_makes_no_table_and_is_kept(self):
         self.cfg.grain.denoise_before_encode = True
         first = pipeline._grain_step(self.info, self.chain, self.cfg, self.work,
@@ -6259,6 +6270,40 @@ class TestRegrainScenes(unittest.TestCase):
             attach.assert_not_called()
 
 
+class TestSvtEstimate(unittest.TestCase):
+    """An estimate that did not run is not a source without grain."""
+
+    def _estimate(self, make_table, exit_code=0, frames=None):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(grain, "_extract_lossless",
+                                           return_value=Path(tmp) / "clip.mkv"), \
+                unittest.mock.patch.object(grain.subprocess, "Popen"), \
+                unittest.mock.patch.object(
+                    grain.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], exit_code, "", "boom")), \
+                unittest.mock.patch.object(grain, "frame_grain_params", **(frames or {})):
+            return make_table(Path(tmp))
+
+    def _svt(self, work):
+        return grain.estimate_with_svt(make_info(), make_chain(), config.Config(), work)
+
+    def test_a_failed_encode_or_read_is_an_error(self):
+        for how in ({"exit_code": 1}, {"frames": {"side_effect": CommandError(["x"], 1, "y")}},
+                    {"frames": {"side_effect": OSError("y")}}):
+            with self.subTest(how), self.assertRaises(grain.EstimateFailed):
+                self._estimate(self._svt, **how)
+
+    def test_no_grain_in_the_samples_is_an_answer(self):
+        self.assertIsNone(self._estimate(self._svt, frames={"return_value": []}))
+
+    def test_before_the_encode_a_failure_leaves_no_table(self):
+        cfg = config.Config()
+        cfg.grain.estimator = "svt"
+        self.assertIsNone(self._estimate(
+            lambda work: grain.build_table(make_info(), make_chain(), cfg, None, work),
+            exit_code=1))
+
+
 class TestFilmGrainRoute(unittest.TestCase):
     def test_frames_that_do_not_match_fall_back_to_the_samples(self):
         cfg = config.Config()
@@ -6273,6 +6318,22 @@ class TestFilmGrainRoute(unittest.TestCase):
                                                    make_chain(), cfg, work)
         old.assert_called_once()
         self.assertEqual((video.name, present(table).name), ("g.mkv", "t.tbl"))
+
+    def _from_samples(self, **estimate):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(essential, "frames_table",
+                                           side_effect=essential.Mismatch("short")), \
+                unittest.mock.patch.object(grain, "estimate_with_svt", **estimate):
+            return pipeline.film_grain(make_info(), Path(tmp) / "e.mkv", [0], make_chain(),
+                                       config.Config(), Path(tmp))
+
+    def test_a_failed_estimate_from_samples_fails_the_film(self):
+        with self.assertRaises(grain.EstimateFailed):
+            self._from_samples(side_effect=grain.EstimateFailed(["svt"], 1, "boom"))
+
+    def test_samples_without_grain_ship_the_plain_encode(self):
+        video, table = self._from_samples(return_value=None)
+        self.assertEqual((video.name, table), ("e.mkv", None))
 
     def test_a_clean_film_ships_the_plain_encode(self):
         cfg = config.Config()
