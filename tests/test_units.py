@@ -4021,11 +4021,11 @@ class TestDenoiseBeforeSvtfg(unittest.TestCase):
         self.assertEqual(measure.call_count, 1 if denoise else 0)
         return seen[0]
 
-    def test_the_encode_is_denoised_when_asked(self):
+    def test_the_encode_of_a_grainy_source_is_denoised(self):
         argv = self._encode_argv(denoise=True)
         self.assertIn("-vf hqdn3d=1.4:1.0:6:6", argv[argv.index("-f") + 1])
 
-    def test_by_default_no_probe_runs_and_nothing_is_denoised(self):
+    def test_turned_off_no_probe_runs_and_nothing_is_denoised(self):
         argv = self._encode_argv(denoise=False)
         self.assertNotIn("-f", argv)
 

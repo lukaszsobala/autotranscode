@@ -879,9 +879,9 @@ def _transcode(
     else:
         report, table = _grain_step(read, chain, cfg, work, dry_run=dry_run)
 
-    # Only ever denoise when the grain will be put back -- with the table made
-    # already, or by SvtFgEssential, which estimates from the source as it is --
-    # and by default not even then: see grain.denoise_before_encode.
+    # Only ever denoise when the grain will be put back: with the table made
+    # already, or by SvtFgEssential, which estimates from the source as it is.
+    # grain.denoise_before_encode, on by default, can turn it off.
     denoise = (report.denoise_filter
                if (report and (table or whole_film) and cfg.grain.denoise_before_encode)
                else "")

@@ -193,7 +193,7 @@ def estimate(info: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> Esti
     # Of the grain route, only a denoise before the encode changes its size: the
     # grain table is written into the finished stream afterwards and adds nothing
     # measurable (101% on the test film). So the probe is only worth its time when
-    # that denoise is on, which by default it is not.
+    # that denoise is on, as it is by default.
     denoise = ""
     if (cfg.grain.denoise_before_encode and cfg.estimate.grain_probe
             and cfg.grain.mode != "never"):
