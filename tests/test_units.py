@@ -2961,9 +2961,16 @@ class TestGrainCalibration(unittest.TestCase):
         self.assertEqual(grain.strength_factor(4.0, 5.0, 9.0), 0.0)
 
     def test_auto_drops_grain_a_clean_source_does_not_need(self):
-        self.assertEqual(grain.decide_strength((0.05, 0.0, 0.0), "auto")[0], False)
+        self.assertEqual(grain.decide_strength((0.0, 0.0, 0.0), "auto")[0], False)
+        keep, luma, *_ = grain.decide_strength((0.0, 0.0, 0.0), "always")
+        self.assertEqual((keep, luma), (True, grain.ALWAYS_LEAST))
+
+    def test_weak_grain_is_put_back_weak_not_dropped(self):
+        # No cutoff: grain fades to none as the encode keeps more texture.
+        self.assertEqual(grain.decide_strength((0.05, 0.0, 0.0), "auto"),
+                         (True, 0.05, 0.0, 0.0))
         keep, luma, *_ = grain.decide_strength((0.05, 0.0, 0.0), "always")
-        self.assertEqual((keep, luma), (True, grain.NEGLIGIBLE))
+        self.assertEqual((keep, luma), (True, grain.ALWAYS_LEAST))
 
     def test_measured_factors_pass_through_without_a_ceiling(self):
         measured = (1.12, 0.74, 0.45)   # the test film, as round 3 calibrated it
@@ -5126,6 +5133,9 @@ class TestSceneCalibration(unittest.TestCase):
                                scenegrain.RAW_BOUNDS[1], places=2)
         self.assertAlmostEqual(scenegrain.shrink(3.0, 3.0, 64), 3.0)
         self.assertAlmostEqual(scenegrain.shrink(0.0, 0.2, 10_000), scenegrain.LOWEST, places=3)
+        # A film weaker than the floors keeps its scenes as weak, not lifted to them.
+        self.assertAlmostEqual(scenegrain.shrink(0.0, 0.04, 10_000), 0.04, places=3)
+        self.assertAlmostEqual(scenegrain.shrink(0.03, 0.05, 10_000), 0.05, places=2)
 
     def energies(self, frames: int, wanted: float, under: float, added: float):
         return scenegrain.Energies(frames, (wanted,) * 3, (under,) * 3, (under + added,) * 3)
@@ -5151,8 +5161,8 @@ class TestSceneCalibration(unittest.TestCase):
     def test_the_measured_factor_is_kept_beside_the_floored_one(self):
         calibration = present(scenegrain.calibrate({0: self.energies(40, 1.1, 1.0, 9.0)},
                                                    "always"))
-        self.assertEqual(calibration.film[0], grain.NEGLIGIBLE)
-        self.assertLess(present(calibration.measured[0]), grain.NEGLIGIBLE)
+        self.assertEqual(calibration.film[0], grain.ALWAYS_LEAST)
+        self.assertLess(present(calibration.measured[0]), grain.ALWAYS_LEAST)
 
     def test_frames_cut_short_at_255_are_counted(self):
         calibration = scenegrain.Calibration(True, (1.0, 1.0, 1.0), {1: (8.0, 1.0, 1.0)})

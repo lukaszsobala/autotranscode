@@ -478,13 +478,22 @@ class TestLag1Calibration(unittest.TestCase):
         self.assertEqual(measured.call_args_list[1].args[1],
                          [scenegrain.Window(0, 0, 1, 4), scenegrain.Window(1, 24, 25, 4)])
 
-    def test_negligible_grain_ends_after_one_pass(self):
-        lost = {0: self.sums(8, 1.0, 0.0, 0.3)}            # rms 1.0, below 1.5
+    def test_an_encode_that_lost_nothing_ends_after_one_pass(self):
+        lost = {0: self.sums(8, 0.0, 0.0, 0.0)}
         result, written, notes, measured = self.run_lag1(lost, {})
         self.assertFalse(result.keep)
         self.assertEqual(measured.call_count, 1)
         self.assertEqual(written, {})
         self.assertFalse(notes["keep"])
+
+    def test_weak_lost_grain_is_put_back_weak(self):
+        # rms 1.0 (10-bit): once below a 1.5 cutoff, now matched like any other.
+        lost = {0: self.sums(8, 1.0, 0.0, 0.3)}
+        added = {0: self.sums(8, 0.0, 4.0, 0.0)}
+        result, written, notes, _ = self.run_lag1(lost, added)
+        self.assertTrue(result.keep)
+        self.assertIn("grain.tbl", written)
+        self.assertAlmostEqual(notes["film"][0], 0.5, places=3)
 
     def test_always_keeps_negligible_grain(self):
         cfg = config.Config()
@@ -497,7 +506,7 @@ class TestLag1Calibration(unittest.TestCase):
     def test_a_black_and_white_film_gets_no_chroma_grain(self):
         lost = {0: self.sums(8, 16.0, 0.0, 0.3)}
         for plane in (1, 2):
-            lost[0].lost[plane] = 0.5 * lost[0].count[plane]   # rms 0.7
+            lost[0].lost[plane] = lost[0].right[plane] = lost[0].down[plane] = 0.0
         added = {0: self.sums(8, 0.0, 4.0, 0.0)}
         _, written, _, _ = self.run_lag1(lost, added)
         body = grain.parse_entries(written["grain.tbl"])[3].body

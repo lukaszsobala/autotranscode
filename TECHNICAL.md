@@ -146,7 +146,8 @@ texture redraws the grain and measures its strength differently (see
    √((source − without) / (with − without)) (`grain.strength_factor`): the
    encode keeps some fine texture of its own, and the synthesised grain adds to
    it. The film's factors decide whether to keep grain at all (in `"auto"`, none
-   when luma would be below x0.15) and are otherwise applied as measured; each
+   only when luma's is 0: the encode kept all the source's fine texture) and are
+   otherwise applied as measured, however small; each
    scene's factors are its own, pulled towards the film's the fewer frames they
    rest on. There is no ceiling: a cap at x2 shipped grain weaker than measured
    without a word (a 4K disc stream denoised before the encode needed more).
@@ -412,12 +413,15 @@ flat to measure.
 
 **What it guards against.**
 
-- *Grain or none.* The old detector was the luma factor (none below x0.15 of the
-  estimate), but a factor now also carries the change of filter. Instead a film
-  gets no grain, in `"auto"`, when the grain its encode lost in flat areas is
-  below 1.5 (rms, 10-bit): about where x0.15 of SvtFgEssential's estimates fell
-  on the films measured. A chroma plane below that gets none either, so a
-  black-and-white film's chroma noise is not put back as coloured speckle.
+- *Grain or none.* A film gets no grain, in `"auto"`, only when its encode lost
+  none in flat areas; a chroma plane that lost none (a black-and-white film's)
+  gets none either. Otherwise the lost grain is put back at its own strength,
+  however weak, since calibration matches it. There used to be a cutoff, at 1.5
+  (rms, 10-bit) of lost luma grain, and before it x0.15 of the estimate. Neither
+  was measured, and grain jumped across it from none to full strength: a 4K web
+  release that lost 1.48 got none, Film O at 1.77 all of it, and Film L's
+  Cb grain (1.49-1.53) went on and off with the dark bias. At 1.5 the grain is
+  about a third of an 8-bit level.
 - *Strength before calibration.* The estimate's scaling was set for its own
   filter, which amplifies noise more than lag 1 does (Charade's about twice
   in amplitude), so each scene's scaling is first multiplied by the ratio of the

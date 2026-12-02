@@ -53,7 +53,8 @@ if TYPE_CHECKING:
 PRIOR_FRAMES = 8
 # A scene's own factor is trusted within these bounds before the pull towards
 # the film's: one scene's few windows can measure next to no synthesised grain,
-# and the ratio then runs away. The result is kept above LOWEST.
+# and the ratio then runs away. The result is kept above LOWEST. Neither floor
+# lifts a scene above a film factor that is lower still: weak grain stays weak.
 RAW_BOUNDS = (0.1, 4.0)
 LOWEST = 0.1
 # The measure's frame budget is set for this many pixels (grain.calibration_frames).
@@ -573,10 +574,10 @@ def shrink(raw: float | None, film: float, frames: int, prior: int = PRIOR_FRAME
     fewer frames it rests on. None (nothing synthesised to measure) is the film's."""
     if raw is None or film <= 0:
         return film
-    own = min(max(raw, RAW_BOUNDS[0]), RAW_BOUNDS[1])
+    own = min(max(raw, min(RAW_BOUNDS[0], film)), RAW_BOUNDS[1])
     weight = frames / (frames + prior)
     blended = math.exp(weight * math.log(own) + (1 - weight) * math.log(film))
-    return max(blended, LOWEST)
+    return max(blended, min(LOWEST, film))
 
 
 @dataclass(frozen=True, slots=True)
@@ -776,6 +777,15 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         film_lost.add(sums)
     film_corr = [film_lost.correlation(p) for p in range(3)]
     film_rms = [film_lost.rms(p) for p in range(3)]
+    # Grain or none: none only when the encode lost nothing at all. Weak lost grain
+    # is put back weak, since calibration matches its strength; a cutoff made grain
+    # jump from none to full strength across it (a film that lost 1.48 got none, one
+    # that lost 1.77 all of it, and a colour plane went on and off with the dark bias).
+    if cfg.grain.mode == "auto" and film_rms[0] == 0.0:
+        grain.keep_calibration(work, (None, None, None), False, (0.0, 0.0, 0.0),
+                               texture={"lost_rms": film_rms})
+        log.info("  grain texture: the encode lost no grain in flat areas: no grain")
+        return Result(False, None, None)
     if film_corr[0] is None:
         log.warning("  grain texture: no flat areas to measure in; the estimate's own "
                     "texture instead")
@@ -784,14 +794,9 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         "luma": film_corr[0], "cb": film_corr[1], "cr": film_corr[2],
         "drawn": [min(max(c or 0.0, 0.0), texture.SOFTEST) for c in film_corr],
         "lost_rms": film_rms}
-    if cfg.grain.mode == "auto" and (film_rms[0] or 0.0) < texture.NEGLIGIBLE_RMS:
-        grain.keep_calibration(work, (None, None, None), False, (0.0, 0.0, 0.0),
-                               texture=film_texture)
-        log.info("  grain texture: the encode lost %.2f of grain (rms, 10-bit), below "
-                 "%.1f: no grain", film_rms[0] or 0.0, texture.NEGLIGIBLE_RMS)
-        return Result(False, None, None)
-    # A chroma plane whose lost grain is negligible (a black-and-white film's) gets none.
-    chroma = tuple((film_rms[p] or 0.0) >= texture.NEGLIGIBLE_RMS for p in (1, 2))
+    # A chroma plane that lost nothing, or too little of it was measured (a
+    # black-and-white film's), gets none.
+    chroma = tuple(bool(film_rms[p]) for p in (1, 2))
 
     @functools.cache
     def corr_of(scene: int) -> tuple[float, float, float]:
@@ -869,7 +874,7 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
     first.unlink(missing_ok=True)
     log.info("  grain texture: neighbour correlation %s%s; strength calibrated scene by "
              "scene: %s", "/".join("-" if c is None else f"{c:.2f}" for c in film_corr),
-             "" if all(chroma) else " (no {} grain: the source's is negligible)".format(
+             "" if all(chroma) else " (no {} grain: the encode lost none)".format(
                  " or ".join(n for n, on in zip(("Cb", "Cr"), chroma, strict=True) if not on)),
              calibration.describe())
     return Result(True, grainy, final)

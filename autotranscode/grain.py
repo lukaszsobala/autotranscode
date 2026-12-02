@@ -786,9 +786,11 @@ def strength_factor(source: float, underneath: float, with_grain: float) -> floa
 # reported: see far_off.
 FAR_OFF = (0.5, 2.0)
 
-# Below this luma factor the synthesised grain would be a faint fraction of the
-# table's -- too little to see, so in "auto" the film ships without any.
-NEGLIGIBLE = 0.15
+# The least luma factor "always" applies, so that it does put grain back. "auto"
+# has no floor: strength_factor falls to 0 as the encode keeps more of the source's
+# texture, and the grain with it. A cutoff here (none below x0.15) made grain jump
+# from none to x0.15 across it.
+ALWAYS_LEAST = 0.15
 
 
 def decide_strength(
@@ -800,15 +802,18 @@ def decide_strength(
     hqdn3d-denoised copy and called the grainy test film clean (46 dB against a
     44 dB threshold), so the grain route never ran on it. Calibration measures
     exactly what matters instead -- how much fine texture the source has that the
-    encode lost -- and a clean source simply comes out near zero. "always" keeps
-    grain regardless, at no less than NEGLIGIBLE.
+    encode lost -- and a clean source comes out at zero, the only factor at
+    which "auto" puts no grain back. "always" keeps grain regardless, at no less
+    than ALWAYS_LEAST.
 
     A plane that could not be measured keeps the table's strength (1.0).
     """
     luma, cb, cr = (1.0 if f is None else f for f in measured)
-    if mode == "auto" and measured[0] is not None and luma < NEGLIGIBLE:
+    if mode == "always":
+        return True, max(ALWAYS_LEAST, luma), cb, cr
+    if measured[0] == 0.0:
         return False, luma, cb, cr
-    return True, max(NEGLIGIBLE, luma), cb, cr
+    return True, luma, cb, cr
 
 
 def far_off(luma: float) -> bool:

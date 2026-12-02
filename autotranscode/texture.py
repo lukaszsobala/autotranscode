@@ -251,11 +251,6 @@ FLAT_LIMIT = 24.0
 LUMA_RANGE = (64, 940)
 # Fewer pixels than this (16 blocks of luma) is no measure: the film's stands in.
 MIN_PIXELS = 16 * BLOCK * BLOCK
-# Lost grain weaker than this (rms, 10-bit) is none: no grain on that plane, and in
-# "auto" none at all when it is luma. It is where the old cutoff, x0.15 of
-# SvtFgEssential's estimate, fell on the films measured (estimates of 9-10).
-NEGLIGIBLE_RMS = 1.5
-
 
 @dataclass(slots=True)
 class Sums:
