@@ -251,10 +251,13 @@ FLAT_LIMIT = 24.0
 LUMA_RANGE = (64, 940)
 # Fewer pixels than this (16 blocks of luma) is no measure: the film's stands in.
 MIN_PIXELS = 16 * BLOCK * BLOCK
-# Lost grain weaker than this (rms, 10-bit) is none: no grain on that plane, and in
-# "auto" none at all when it is luma. It is where the old cutoff, x0.15 of
-# SvtFgEssential's estimate, fell on the films measured (estimates of 9-10).
-NEGLIGIBLE_RMS = 1.5
+# A chroma plane that lost less than this (10-bit rms) lost none: at scaling_shift
+# 11 AV1 draws nothing below a scaling of 3 and 0.1-0.3 at 3-4, so grain that weak
+# cannot be drawn to measure. Night of the Living Dead, in black and white, lost
+# 0.01-0.04 and was given up to 0.4. Measured per block (frame_sums), a colour
+# film's offsets no longer reach it: a 4K web release's Cr read 0.64 with them,
+# 0.44 without.
+LEAST_CHROMA = 0.5
 
 
 @dataclass(slots=True)
@@ -370,26 +373,49 @@ def aligned(source: list[np.ndarray], encode: list[np.ndarray]) -> bool:
 def frame_sums(source: list[np.ndarray] | None, base: list[np.ndarray],
                grainy: list[np.ndarray] | None, blocks: list[tuple[int, int]]) -> Sums:
     """Sums over `blocks` (luma coordinates) of one frame's planes (Y, U, V);
-    either `source` or `grainy` may be missing, for the pass that lacks it."""
+    either `source` or `grainy` may be missing, for the pass that lacks it.
+
+    Each block's difference is measured with its own mean and gradient taken out
+    (detrended): an encode shifts a flat block's brightness a little, or bends a
+    gradient, and that is not grain. Left in, it counted as lost grain: on seven
+    grainy 1080p films it was 1-5% of luma's but 10-20% of chroma's (0.5-0.9 rms,
+    10-bit), and it made what was lost look coarser than it was. Measured this way
+    the lost grain agreed with the source's texture energy less the encode's,
+    which no offset reaches, within 3% in luma and 5% in chroma. The added grain
+    is detrended alike, so the two are compared like for like."""
     out = Sums.empty()
+    if not blocks:
+        return out
     for plane in range(3):
         step = 1 if plane == 0 else 2
         size = BLOCK // step
-        b = base[plane]
-        for y, x in blocks:
-            ys, xs = y // step, x // step
-            win = (slice(ys, ys + size), slice(xs, xs + size))
-            ref = b[win].astype(np.float32)
-            if source is not None:
-                d = source[plane][win].astype(np.float32) - ref
-                out.lost[plane] += float((d * d).sum())
-                out.lost_mean[plane] += float(d.sum())
-                out.right[plane] += float((d[:, 1:] * d[:, :-1]).sum()) * size / (size - 1)
-                out.down[plane] += float((d[1:, :] * d[:-1, :]).sum()) * size / (size - 1)
-            if grainy is not None:
-                g = grainy[plane][win].astype(np.float32) - ref
-                out.added[plane] += float((g * g).sum())
-                out.added_count[plane] += size * size
-            if source is not None:
-                out.count[plane] += size * size
+        corners = [(y // step, x // step) for y, x in blocks]
+        ref = tiles(base[plane], corners, size)
+        if source is not None:
+            d = detrended(tiles(source[plane], corners, size) - ref)
+            out.lost[plane] += float((d * d).sum())
+            out.lost_mean[plane] += float(d.sum())
+            out.right[plane] += float((d[:, :, 1:] * d[:, :, :-1]).sum()) * size / (size - 1)
+            out.down[plane] += float((d[:, 1:, :] * d[:, :-1, :]).sum()) * size / (size - 1)
+            out.count[plane] += d.size
+        if grainy is not None:
+            g = detrended(tiles(grainy[plane], corners, size) - ref)
+            out.added[plane] += float((g * g).sum())
+            out.added_count[plane] += g.size
     return out
+
+
+def tiles(picture: np.ndarray, corners: list[tuple[int, int]], size: int) -> np.ndarray:
+    """The size x size pieces of `picture` at `corners`, as (blocks, size, size)."""
+    return np.stack([picture[y:y + size, x:x + size] for y, x in corners]).astype(np.float32)
+
+
+def detrended(blocks: np.ndarray) -> np.ndarray:
+    """(blocks, n, n) tiles less each one's mean and least-squares gradient."""
+    n = blocks.shape[-1]
+    ramp = np.arange(n, dtype=np.float32) - (n - 1) / 2
+    norm = float((ramp ** 2).sum() * n)
+    d = blocks - blocks.mean(axis=(1, 2), keepdims=True)
+    gx = (d * ramp[None, None, :]).sum(axis=(1, 2)) / norm
+    gy = (d * ramp[None, :, None]).sum(axis=(1, 2)) / norm
+    return d - gx[:, None, None] * ramp[None, None, :] - gy[:, None, None] * ramp[None, :, None]

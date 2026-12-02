@@ -141,11 +141,13 @@ class Encode:
     #
     # On at 1080p only. A grainy 8-bit 1080p film smeared its shadows into blocks
     # in a dark red scene at CRF 32, and neither more bits (CRF 30), variance boost
-    # nor chroma offsets fixed it; 100 did. With ac-bias and the weak temporal
-    # filter below it still takes the full 100 at CRF 30: that scene was judged
-    # blocky with 50 at CRF 30, and with 100 at CRF 32.
+    # nor chroma offsets fixed it; 100 did, judged without grain synthesis. With
+    # synthesis drawn over the encode, the two darkest stretches of eleven 1080p
+    # films came out at 85% of 100's size with 50 (76-93%), and 56% with 0. 0
+    # blocked in three of them: that red wall, a blue-black shadow, and a fast
+    # dark scene that 35 still blocked. 50 was clean in all three.
     luminance_qp_bias: int | dict[str, int] = field(
-        default_factory=lambda: {"3000": 0, "1700": 100, "1100": 0}
+        default_factory=lambda: {"3000": 0, "1700": 50, "1100": 0}
     )
     # 0-8: bias rate-distortion toward keeping high-frequency detail. One number
     # or a width table, as above. Temporal filter strength: SVT-AV1's 0-4, or -1
@@ -220,15 +222,21 @@ class Grain:
     # Lower => the denoiser removed more => more grain. Below this the old detector
     # takes the grain route; it only runs for the grav1synth estimator or a denoise
     # before the encode (see grain.needs_probe). Otherwise calibration decides.
+    # 44 was a guess from synthetic patterns. Eleven real 1080p films (whole-film
+    # scores) bear it out for the denoise: 35mm grain 40.2-43.4, where it helped;
+    # Film P 44.3, Film Q 44.7, a digital 2021 film 46.3. The scale is narrow, and
+    # it can miss: Film P, just above, would have come out an eighth smaller.
     threshold_db: float = 44.0
     keep_table: bool = True
-    # Denoise the picture before encoding when a grain table will put grain back.
-    # Off: it trades detail for size, by an amount that depends on the source. On
-    # excerpts the denoised encode was 75-101% of the plain one's size, and those
-    # that shrank most lost most (a quarter smaller for 1.9-2.6 dB of low-pass
-    # PSNR); on a 4K HDR film SVT-AV1 had discarded the grain itself and it saved
-    # nothing (TECHNICAL.md, "Why film grain gets special treatment").
-    denoise_before_encode: bool = False
+    # Denoise the picture before encoding when a grain table will put grain back,
+    # at a strength the grain probe picks, and only for films it scores below
+    # threshold_db (in "auto" mode). It trades detail for size. On the darkest
+    # stretches of eleven 1080p films at dark bias 50, the eight that scored below
+    # 44 dB came out up to a quarter smaller denoised, with nothing visible lost; on
+    # the three above, it blocked a fast dark shot and cost a digital film detail for
+    # almost no saving. On a 4K HDR film SVT-AV1 had discarded the grain itself and
+    # it saved nothing (TECHNICAL.md, "Why film grain gets special treatment").
+    denoise_before_encode: bool = True
     # Measure the applied grain against the source's and rescale the table to
     # match. grav1synth's tables came out about 40% too strong on the test film.
     # Cheap: the table is rewritten into the finished stream in seconds, with no

@@ -2287,7 +2287,7 @@ class TestDarkBias(unittest.TestCase):
 
     def test_only_1080p_gets_it_by_default(self):
         self.assertEqual([self.bias_at(w) for w in (3840, 1920, 1280, 720)],
-                         [None, "100", None, None])
+                         [None, "50", None, None])
 
     def test_one_number_applies_everywhere(self):
         cfg = config.Config()
@@ -2961,9 +2961,16 @@ class TestGrainCalibration(unittest.TestCase):
         self.assertEqual(grain.strength_factor(4.0, 5.0, 9.0), 0.0)
 
     def test_auto_drops_grain_a_clean_source_does_not_need(self):
-        self.assertEqual(grain.decide_strength((0.05, 0.0, 0.0), "auto")[0], False)
+        self.assertEqual(grain.decide_strength((0.0, 0.0, 0.0), "auto")[0], False)
+        keep, luma, *_ = grain.decide_strength((0.0, 0.0, 0.0), "always")
+        self.assertEqual((keep, luma), (True, grain.ALWAYS_LEAST))
+
+    def test_weak_grain_is_put_back_weak_not_dropped(self):
+        # No cutoff: grain fades to none as the encode keeps more texture.
+        self.assertEqual(grain.decide_strength((0.05, 0.0, 0.0), "auto"),
+                         (True, 0.05, 0.0, 0.0))
         keep, luma, *_ = grain.decide_strength((0.05, 0.0, 0.0), "always")
-        self.assertEqual((keep, luma), (True, grain.NEGLIGIBLE))
+        self.assertEqual((keep, luma), (True, grain.ALWAYS_LEAST))
 
     def test_measured_factors_pass_through_without_a_ceiling(self):
         measured = (1.12, 0.74, 0.45)   # the test film, as round 3 calibrated it
@@ -2976,6 +2983,8 @@ class TestGrainCalibration(unittest.TestCase):
 
     def test_the_old_probe_only_runs_where_its_denoiser_still_matters(self):
         cfg = config.Config()
+        self.assertTrue(grain.needs_probe(cfg))     # the denoise is on by default
+        cfg.grain.denoise_before_encode = False
         self.assertFalse(grain.needs_probe(cfg))
         cfg.grain.estimator = "grav1synth"
         self.assertTrue(grain.needs_probe(cfg))
@@ -3725,6 +3734,8 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
         self.assertNotEqual(before[0], pipeline.size_key(self.cfg, self.chain))
 
     def test_grain_sampling_does_not_invalidate_an_estimate(self):
+        # Without a denoise: the sampling then feeds only the grain table.
+        self.cfg.grain.denoise_before_encode = False
         before = (pipeline.size_key(self.cfg, self.chain),
                   pipeline.settings_key(self.cfg, self.chain))
         self.cfg.grain.samples, self.cfg.grain.sample_seconds = 20, 5
@@ -3755,6 +3766,8 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
                               .encode()).hexdigest()[:16]
 
     def test_estimates_from_before_the_sampling_left_still_count(self):
+        # Those digests were all made without a denoise, then the default.
+        self.cfg.grain.denoise_before_encode = False
         a, b, c, _ = self.files
         self._guess(a, 2000, 1000, 1, settings=self._digest_before_sampling_left(4, 2))
         self._guess(b, 2000, 1000, 1, settings=self._digest_before_sampling_left(6, 3))
@@ -3765,6 +3778,7 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
         self.assertIsNone(self.ledger.guess(c, keys))      # never shipped
 
     def test_a_no_saving_skip_from_before_the_sampling_left_still_counts(self):
+        self.cfg.grain.denoise_before_encode = False
         old = self._digest_before_sampling_left(4, 2, savings=True)
         self.assertIn(old, pipeline.settings_keys(self.cfg, self.chain))
         self.cfg.encode.crf = 25
@@ -3962,9 +3976,20 @@ class TestGrainStepResumes(unittest.TestCase):
 
     def test_a_failed_table_is_tried_again(self):
         with unittest.mock.patch.object(grain, "build_table", lambda *_args: None):
-            self.assertEqual(self._step(), (None, None))
+            self.assertIsNone(self._step()[1])
         self._step()
         self.assertEqual(self.built, 1)
+
+    def test_the_score_decides_the_denoise_and_not_the_svt_table(self):
+        clean = GrainReport(48.0, [48.0], [1.0], grainy=False, denoise_filter="")
+        for estimator, tables in (("svt", 1), ("grav1synth", 0)):
+            with self.subTest(estimator), \
+                    unittest.mock.patch.object(grain, "measure", lambda *_args: clean):
+                self.built = 0
+                self.cfg.grain.estimator = estimator
+                report, table = self._step()
+                self.assertEqual(present(report).denoise_filter, "")
+                self.assertEqual((self.built, table is not None), (tables, bool(tables)))
 
     def test_the_probe_alone_makes_no_table_and_is_kept(self):
         self.cfg.grain.denoise_before_encode = True
@@ -4014,11 +4039,11 @@ class TestDenoiseBeforeSvtfg(unittest.TestCase):
         self.assertEqual(measure.call_count, 1 if denoise else 0)
         return seen[0]
 
-    def test_the_encode_is_denoised_when_asked(self):
+    def test_the_encode_of_a_grainy_source_is_denoised(self):
         argv = self._encode_argv(denoise=True)
         self.assertIn("-vf hqdn3d=1.4:1.0:6:6", argv[argv.index("-f") + 1])
 
-    def test_by_default_no_probe_runs_and_nothing_is_denoised(self):
+    def test_turned_off_no_probe_runs_and_nothing_is_denoised(self):
         argv = self._encode_argv(denoise=False)
         self.assertNotIn("-f", argv)
 
@@ -5108,6 +5133,9 @@ class TestSceneCalibration(unittest.TestCase):
                                scenegrain.RAW_BOUNDS[1], places=2)
         self.assertAlmostEqual(scenegrain.shrink(3.0, 3.0, 64), 3.0)
         self.assertAlmostEqual(scenegrain.shrink(0.0, 0.2, 10_000), scenegrain.LOWEST, places=3)
+        # A film weaker than the floors keeps its scenes as weak, not lifted to them.
+        self.assertAlmostEqual(scenegrain.shrink(0.0, 0.04, 10_000), 0.04, places=3)
+        self.assertAlmostEqual(scenegrain.shrink(0.03, 0.05, 10_000), 0.05, places=2)
 
     def energies(self, frames: int, wanted: float, under: float, added: float):
         return scenegrain.Energies(frames, (wanted,) * 3, (under,) * 3, (under + added,) * 3)
@@ -5133,8 +5161,8 @@ class TestSceneCalibration(unittest.TestCase):
     def test_the_measured_factor_is_kept_beside_the_floored_one(self):
         calibration = present(scenegrain.calibrate({0: self.energies(40, 1.1, 1.0, 9.0)},
                                                    "always"))
-        self.assertEqual(calibration.film[0], grain.NEGLIGIBLE)
-        self.assertLess(present(calibration.measured[0]), grain.NEGLIGIBLE)
+        self.assertEqual(calibration.film[0], grain.ALWAYS_LEAST)
+        self.assertLess(present(calibration.measured[0]), grain.ALWAYS_LEAST)
 
     def test_frames_cut_short_at_255_are_counted(self):
         calibration = scenegrain.Calibration(True, (1.0, 1.0, 1.0), {1: (8.0, 1.0, 1.0)})
@@ -6252,6 +6280,40 @@ class TestRegrainScenes(unittest.TestCase):
             attach.assert_not_called()
 
 
+class TestSvtEstimate(unittest.TestCase):
+    """An estimate that did not run is not a source without grain."""
+
+    def _estimate(self, make_table, exit_code=0, frames=None):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(grain, "_extract_lossless",
+                                           return_value=Path(tmp) / "clip.mkv"), \
+                unittest.mock.patch.object(grain.subprocess, "Popen"), \
+                unittest.mock.patch.object(
+                    grain.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], exit_code, "", "boom")), \
+                unittest.mock.patch.object(grain, "frame_grain_params", **(frames or {})):
+            return make_table(Path(tmp))
+
+    def _svt(self, work):
+        return grain.estimate_with_svt(make_info(), make_chain(), config.Config(), work)
+
+    def test_a_failed_encode_or_read_is_an_error(self):
+        for how in ({"exit_code": 1}, {"frames": {"side_effect": CommandError(["x"], 1, "y")}},
+                    {"frames": {"side_effect": OSError("y")}}):
+            with self.subTest(how), self.assertRaises(grain.EstimateFailed):
+                self._estimate(self._svt, **how)
+
+    def test_no_grain_in_the_samples_is_an_answer(self):
+        self.assertIsNone(self._estimate(self._svt, frames={"return_value": []}))
+
+    def test_before_the_encode_a_failure_leaves_no_table(self):
+        cfg = config.Config()
+        cfg.grain.estimator = "svt"
+        self.assertIsNone(self._estimate(
+            lambda work: grain.build_table(make_info(), make_chain(), cfg, None, work),
+            exit_code=1))
+
+
 class TestFilmGrainRoute(unittest.TestCase):
     def test_frames_that_do_not_match_fall_back_to_the_samples(self):
         cfg = config.Config()
@@ -6266,6 +6328,22 @@ class TestFilmGrainRoute(unittest.TestCase):
                                                    make_chain(), cfg, work)
         old.assert_called_once()
         self.assertEqual((video.name, present(table).name), ("g.mkv", "t.tbl"))
+
+    def _from_samples(self, **estimate):
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(essential, "frames_table",
+                                           side_effect=essential.Mismatch("short")), \
+                unittest.mock.patch.object(grain, "estimate_with_svt", **estimate):
+            return pipeline.film_grain(make_info(), Path(tmp) / "e.mkv", [0], make_chain(),
+                                       config.Config(), Path(tmp))
+
+    def test_a_failed_estimate_from_samples_fails_the_film(self):
+        with self.assertRaises(grain.EstimateFailed):
+            self._from_samples(side_effect=grain.EstimateFailed(["svt"], 1, "boom"))
+
+    def test_samples_without_grain_ship_the_plain_encode(self):
+        video, table = self._from_samples(return_value=None)
+        self.assertEqual((video.name, table), ("e.mkv", None))
 
     def test_a_clean_film_ships_the_plain_encode(self):
         cfg = config.Config()

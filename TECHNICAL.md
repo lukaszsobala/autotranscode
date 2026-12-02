@@ -46,9 +46,10 @@ source's, plane by plane, and the table rescaled to match — in seconds, since 
 the stream headers are rewritten. SVT's colour grain came out twice as strong as the
 source's and showed as speckle until this step existed.
 
-The picture is **not** denoised before encoding by default. Denoising first saves
-the bits the encoder would spend on grain, and costs detail the encoder would have
-kept: how much of each depends on the source. Measured on excerpts, each encoded
+The picture is denoised before encoding when the grain probe scores the film below
+`grain.threshold_db` (44 dB), at a strength picked from that score. Denoising first
+saves the bits the encoder would spend on grain, and costs detail the encoder would
+have kept: how much of each depends on the source. Measured on excerpts, each encoded
 both ways with the production settings (sizes are the video stream; low-pass PSNR
 is verify's, luma blurred at σ 2 against the source; the denoiser is what the grain
 probe chose):
@@ -66,10 +67,36 @@ probe chose):
 So it trades detail for size, and the excerpts that shrank most lost the most: a
 quarter smaller for 1.9 and 2.6 dB of low-pass PSNR. On the 4K HDR film SVT-AV1
 had already discarded the grain at every CRF from 22 to 32, and denoising saved
-nothing. `grain.denoise_before_encode` turns it on, for a smaller file at some
-cost in detail. (Charade's 4K excerpt is 5% smaller encoded plainly and 29%
-denoised: a source that a plain encode cannot shrink enough may pass the size
-checks only this way.)
+nothing. (Charade's 4K excerpt is 5% smaller encoded plainly and 29% denoised: a
+source that a plain encode cannot shrink enough may pass the size checks only this
+way.)
+
+What settled it was the darkest two 30-second stretches of eleven 1080p films,
+encoded at dark bias 50 with and without the denoise, with sizes as a percentage of
+bias 100's and the probe's score on the whole film:
+
+| film | probe | plain | denoised | seen |
+|---|---|---|---|---|
+| Film J | 40.2 dB | 85% | 81% | nothing |
+| Film K | 40.5 dB | 76% | 60% | nothing |
+| Film B | 41.2 dB | 85% | 72% | nothing |
+| Film L, remux | 41.5 dB | 80% | 71% | nothing |
+| Film A | 41.5 dB | 85% | 80% | nothing |
+| Film M | 43.2 dB | 80% | 61% | nothing |
+| Film N | 43.3 dB | 89% | 89% | nothing |
+| Film O, remux | 43.4 dB | 85% | 80% | nothing |
+| Film P | 44.3 dB | 87% | 76% | nothing |
+| Film Q, remux | 44.7 dB | 92% | 92% | blocks |
+| Film R (digital), remux | 46.3 dB | 93% | 91% | detail lost |
+
+Nothing was lost to the eye in the eight below 44 dB, compared frame by frame at
+the frames where denoised and plain differed most: shadows a little smoother, and
+near-black a quarter of a code value off. Above it the denoise did harm: a fast
+dark scene in Film Q came out in a grid of blocks that the grain had hidden, and
+the digital film lost fine detail (low-pass 57.1 → 55.3 dB) for almost no saving.
+So the threshold, a guess from synthetic patterns, happens to fall in the right
+place on these films; but the scale is narrow, and Film P, just above it, would
+have come out an eighth smaller.
 
 Two constraints shaped the implementation:
 
@@ -119,7 +146,8 @@ texture redraws the grain and measures its strength differently (see
    √((source − without) / (with − without)) (`grain.strength_factor`): the
    encode keeps some fine texture of its own, and the synthesised grain adds to
    it. The film's factors decide whether to keep grain at all (in `"auto"`, none
-   when luma would be below x0.15) and are otherwise applied as measured; each
+   only when luma's is 0: the encode kept all the source's fine texture) and are
+   otherwise applied as measured, however small; each
    scene's factors are its own, pulled towards the film's the fewer frames they
    rest on. There is no ceiling: a cap at x2 shipped grain weaker than measured
    without a word (a 4K disc stream denoised before the encode needed more).
@@ -356,8 +384,9 @@ total grain, the median removes 38% of NOTLD's own, 28% of SvtFgEssential's and
 63% of lag 1's. So strength is now matched on total grain, in flat areas: in
 each window the flattest quarter of 32x32 blocks (by the spread of the encode
 without grain), kept from near black and white where grain clips. What the
-encode lost there (source minus encode without grain) is matched by what the
-synthetic grain adds (with minus without). Against that ground truth, the factor
+encode lost there (source minus encode without grain, each block's mean and
+gradient taken out) is matched by what the synthetic grain adds (with minus
+without, likewise). Against that ground truth, the factor
 each whole-frame filter asked for:
 
 | | flat areas | 3x3 median | minus a Gaussian blur, σ 1 | σ 2 | σ 3 |
@@ -376,20 +405,27 @@ lowers `scaling_shift` instead, each step doubling what a point means. The
 measured and drawn correlations go into the film's notes with the factors.
 
 Over the README's four public-domain excerpts, measured on every 48th frame of
-the finished files, the grain put back in flat areas was 101% (Night of the
-Living Dead), 94% (Apollo 11), 96% (JFK) and 105% (Charade) of the grain lost.
+the finished files, the grain put back in flat areas was 102% (Night of the
+Living Dead), 94% (Apollo 11), 97% (JFK) and 105% (Charade) of the grain lost.
 Calibration scales the estimate's brightness curve but never reshapes it, and on
-Charade it shows: about right in dark areas (106%), up to a third strong in
-mid-grey ones (119-135%).
+Charade it shows: 103% in the darkest flat areas (10-bit luma 64-127, 79% of what
+was measured), 107% at 128-191 and 119% at 192-255. Too few brighter areas were
+flat to measure.
 
 **What it guards against.**
 
-- *Grain or none.* The old detector was the luma factor (none below x0.15 of the
-  estimate), but a factor now also carries the change of filter. Instead a film
-  gets no grain, in `"auto"`, when the grain its encode lost in flat areas is
-  below 1.5 (rms, 10-bit): about where x0.15 of SvtFgEssential's estimates fell
-  on the films measured. A chroma plane below that gets none either, so a
-  black-and-white film's chroma noise is not put back as coloured speckle.
+- *Grain or none.* A film gets no grain, in `"auto"`, only when its encode lost
+  none in flat areas. A chroma plane gets none when it lost less than 0.5 (rms,
+  10-bit), as a black-and-white film's does (0.01-0.04): at `scaling_shift` 11
+  AV1 draws nothing below a scaling of 3 and 0.1-0.3 at 3-4, so grain that weak
+  cannot be drawn to measure. Otherwise the
+  lost grain is put back at its own strength, however weak, since calibration
+  matches it. There used to be a cutoff, at 1.5 (rms, 10-bit) of lost luma
+  grain, and before it x0.15 of the estimate. Neither was measured, and grain
+  jumped across it from none to full strength: a 4K web release that lost 1.48
+  got none, Film O at 1.77 all of it, and Film L's Cb grain (1.49-1.53) went on
+  and off with the dark bias. At 1.5 the grain is about a third of an 8-bit
+  level.
 - *Strength before calibration.* The estimate's scaling was set for its own
   filter, which amplifies noise more than lag 1 does (Charade's about twice
   in amplitude), so each scene's scaling is first multiplied by the ratio of the
@@ -402,6 +438,18 @@ mid-grey ones (119-135%).
   block about 16), so a frame of foliage measures nothing. A scene with fewer than
   16 flat blocks takes the film's measure; a film with none takes the estimate's
   own texture (`apply_estimate`).
+- *Offsets taken for grain.* An encode shifts a flat block's brightness a little,
+  or bends a gradient across it, and the difference from the source then holds
+  more than grain. With one mean taken out over all blocks, that counted as lost
+  grain: on seven grainy 1080p films it was 1-5% of luma's but 10-20% of
+  chroma's (0.5-0.9 rms, 10-bit, about the chroma cutoff itself), and it made the
+  grain look coarser (neighbour correlation 0.70 where it was 0.59). So each
+  block's mean and gradient are taken out first (`texture.detrended`). Measured
+  so, the lost grain agrees with the source's texture energy less the
+  encode's (which no offset reaches) within 3% in luma and 5% in chroma. Where
+  the encode keeps texture of its own the two part: on a 4K web release, 1.27
+  against 1.07 in luma, its Cr 0.44 where it read 0.64 before, below the chroma
+  cutoff.
 - *Frames out of step.* If the source's frames are one off the encode's (a
   stream-copied excerpt that starts with frames ffmpeg drops), the difference is
   motion: on Charade a frame's offset turned 9.9 of grain into 16.7. Each window's
@@ -559,10 +607,11 @@ to run anyway: windows are summed in the order they finish).
 
 `measure` scores each file by the mean PSNR between it and a reference-denoised
 copy; lower means more grain. Only `grain.estimator = "grav1synth"` and
-`grain.denoise_before_encode` still use it. On the one real film measured end to
-end, a visibly grainy 4K HDR title, it scored 46.0 dB and called the film clean
-against the default 44 threshold: hqdn3d leaves structure that survives any
-encode, so the score barely moves with grain.
+`grain.denoise_before_encode`, on by default, still use it. A visibly grainy 4K
+HDR title scored 46.0 dB and was called clean against the default 44 threshold:
+hqdn3d leaves structure that survives any encode, so the score moves little with
+grain. On eleven 1080p films it still ranked them usefully, from 40.2 dB for heavy
+35mm grain to 46.3 for a digital film (see the denoise table above).
 
 ## Pipeline
 
@@ -651,7 +700,7 @@ at another:
 | source | CRF | variance boost | dark bias | ac-bias | temporal filter |
 |---|---|---|---|---|---|
 | 4K | 30 | 2 | off | 1 | 1 (weak) |
-| 1080p | 29 | off | 100 | 1 | 1 (weak) |
+| 1080p | 29 | off | 50 | 1 | 1 (weak) |
 | 720p | 27 | off | off | off | default |
 | 576p and below | 23-25.75 | off | off | off | default |
 
@@ -663,9 +712,25 @@ at another:
   blocks in a dark scene at CRF 32, and neither more bits nor variance boost fixed
   it. Bias 100 at CRF 37 did, for 1.32x the size of CRF 32 without the bias. Bias
   25 or 50, at the lower CRFs needed to match it in that scene, cost more. The
-  bias works on whole frames, so a dim film pays for it on most of them. At the
-  CRF 1080p has now it still matters: that scene was blocky with bias 50 at CRF
-  30, and with 100 at CRF 32.
+  bias works on whole frames, so a dim film pays for it on most of them.
+
+  Those judgements were made without grain synthesis. With synthesised grain
+  drawn over the encode, CRF 29, the two darkest 30-second stretches of eleven
+  1080p films (x264 encodes and Blu-ray remuxes, from 1963 black and white to a
+  2021 digital production) settled it at 50:
+
+  | bias | size vs 100, median (range) | blocking |
+  |---|---|---|
+  | 100 | 100% | none |
+  | 50 | 85% (76-93%) | none |
+  | 35 | 73-89% (three scenes) | one of the three |
+  | 0 | 56% (36-78%) | three films |
+
+  The three at 0: the original red wall, a blue-black shadow (visible brightened
+  3x, faint at 1.6x), and a fast dark scene in a remux, a 64-pixel grid faintly
+  visible even unbrightened. 50 looked like 100 in all three. The saving
+  is largest where the bias cost most, on grainy and dim films (bias 0 took one to
+  36% of 100's size), and smallest on clean ones.
 - **ac-bias and a weak temporal filter** (`encode.ac_bias`, `encode.tf_strength`)
   finished the job variance boost started on the 4K film's fog, which it had
   left blotched: grain smeared into patches tens of pixels across, some of them
@@ -1042,12 +1107,15 @@ and installs it by fast-forwarding the checkout's branch to the tag. Commits on
 `main` after the last release reach no machine until the next one, so `main` can
 carry unfinished work.
 
-`scripts/release.sh X.Y.Z` cuts one: from a clean `main` that is not behind
-`origin/main`, with X.Y.Z above the last release, it sets `__version__`, runs the
-tests (and stops if they fail), commits, and tags, with the tools that changed
-since the last release in the tag's message. `--push` pushes `main` and the tag
-and, with `gh` installed, makes a GitHub release page from the same text. The tag
-is what counts; the page is for people.
+A release reaches `main` by pull request. On its branch, clean and not behind
+`origin/main`, `scripts/release.sh X.Y.Z` checks that X.Y.Z is above the last
+release, sets `__version__`, runs the tests (and stops if they fail) and commits.
+Once the pull request is merged, `scripts/release.sh X.Y.Z --publish NOTES.md` on an
+up-to-date `main` runs the tests again, tags, with the tools that changed since the
+last release in the tag's message, pushes the tag and makes the GitHub release page
+from NOTES.md and that list of tools. The tag is what counts; the page is for
+people. If a step fails once the tag is made, the same command again keeps the tag
+and does the rest, with the same text on the page.
 
 ### How a queued update is installed
 
