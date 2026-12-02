@@ -9,6 +9,8 @@
 #                                                 # tag, make the GitHub release page
 #
 # NOTES.md describes the release on its page; the tools it changes are added below.
+# If --publish fails after making the tag, run the same command again: it keeps the
+# tag and does what is left.
 #
 # A release is an annotated tag vX.Y.Z on main, on a commit whose __version__ is
 # X.Y.Z. Whatever is on main between releases stays there: `update` only moves a
@@ -47,9 +49,16 @@ if [[ -n $publish ]]; then
 else
   [[ -n $branch && $branch != main ]] || die "run this on the release's branch, not on main"
 fi
-git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "$tag exists already"
+tagged=
+if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+  [[ -n $publish ]] || die "$tag exists already"
+  git merge-base --is-ancestor "$tag" HEAD || die "$tag exists already, on a commit not on main"
+  ! gh release view "$tag" >/dev/null 2>&1 || die "$tag is published already"
+  tagged=1
+fi
 
-previous=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+previous=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "$tag" \
+  | sort -V | tail -1 || true)
 if [[ -n $previous ]]; then
   newest=$(printf '%s\n%s\n' "${previous#v}" "$version" | sort -V | tail -1)
   [[ $newest == "$version" && ${previous#v} != "$version" ]] \
@@ -62,10 +71,12 @@ if [[ -z $publish ]]; then
   grep -q "^__version__ = \"$version\"$" autotranscode/__init__.py || die "could not set the version"
 fi
 
-printf 'Running the tests\n'
-if ! "$python" -m unittest discover -s tests -q; then
-  git checkout -- autotranscode/__init__.py
-  die "the tests failed; nothing released"
+if [[ -z $tagged ]]; then
+  printf 'Running the tests\n'
+  if ! "$python" -m unittest discover -s tests -q; then
+    git checkout -- autotranscode/__init__.py
+    die "the tests failed; nothing released"
+  fi
 fi
 
 if [[ -z $publish ]]; then
@@ -78,7 +89,10 @@ if [[ -z $publish ]]; then
 fi
 
 # The tools that change since the last release, as `update` will name them.
-notes=$("$python" - "$previous" <<'EOF'
+if [[ -n $tagged ]]; then
+  notes=$(git tag --list --format='%(contents:body)' "$tag")
+else
+  notes=$("$python" - "$previous" <<'EOF'
 import subprocess
 import sys
 
@@ -106,10 +120,10 @@ else:
     print("Tools: " + ", ".join(moved) if moved else "No tool changes.")
 EOF
 )
-
-git tag -a "$tag" -m "autotranscode $version" -m "$notes"
-printf 'Tagged %s on %s\n%s\n' "$tag" "$(git rev-parse --short HEAD)" "$notes"
+  git tag -a "$tag" -m "autotranscode $version" -m "$notes"
+fi
+printf 'Tagged %s on %s\n%s\n' "$tag" "$(git rev-parse --short "$tag^{commit}")" "$notes"
 git push origin "refs/tags/$tag"
 printf '%s\n\n%s\n' "$(cat "$notes_file")" "$notes" \
   | gh release create "$tag" --title "autotranscode $version" --notes-file - --verify-tag \
-  || die "no GitHub release page; the tag, which \`update\` reads, is pushed"
+  || die "no GitHub release page, though the tag, which \`update\` reads, is pushed. Run this again to make the page"

@@ -1094,7 +1094,8 @@ Once the pull request is merged, `scripts/release.sh X.Y.Z --publish NOTES.md` o
 up-to-date `main` runs the tests again, tags, with the tools that changed since the
 last release in the tag's message, pushes the tag and makes the GitHub release page
 from NOTES.md and that list of tools. The tag is what counts; the page is for
-people.
+people. If a step fails once the tag is made, the same command again keeps the tag
+and does the rest, with the same text on the page.
 
 ### How a queued update is installed
 
