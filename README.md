@@ -52,7 +52,7 @@ was put back to hide.
 ![Night of the Living Dead: an eye and cheek in the source, the AV1 encode without grain, and as played](docs/grain-notld.png)
 
 *Without the grain the skin goes smooth. In this crop the grain put back is
-stronger than what was lost (125%); over the excerpt it is 102%.*
+stronger than what was lost (124%); over the excerpt it is 102%.*
 
 **Apollo 11** (NASA, 1969), 87 seconds of 16mm landing footage, a 720p MPEG-2
 transfer at 50 Mbps. 83% smaller; fine texture 80% without the grain; grain put
@@ -110,7 +110,7 @@ so the left side holds some picture detail as well.*
 
 ![Charade: the grain the encode lost next to the synthetic grain, amplified](docs/grain-only-charade.png)
 
-*Charade: about the same strength (2.6 against 2.5), finer again, and with faint
+*Charade: the same strength (2.5 against 2.5), finer again, and with faint
 diagonal lines (see below). The left side also holds some of the dial's edges,
 where the encode differs from the source in more than grain.*
 
