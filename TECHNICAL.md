@@ -91,12 +91,12 @@ bias 100's and the probe's score on the whole film:
 
 Nothing was lost to the eye in the eight below 44 dB, compared frame by frame at
 the frames where denoised and plain differed most: shadows a little smoother, and
-near-black a quarter of a code value off. Above it the denoise did harm: Film Q's
-fast dark asteroid pass came out in a grid of blocks that the grain had hidden, and
-the digital film lost fine detail (low-pass 57.1 → 55.3 dB) for 2 points. So the
-threshold, a guess from synthetic patterns, happens to fall in the right place on
-these films; but the scale is narrow, and Film P, just above it, would have
-gained 11 points.
+near-black a quarter of a code value off. Above it the denoise did harm: a fast
+dark scene in Film Q came out in a grid of blocks that the grain had hidden, and
+the digital film lost fine detail (low-pass 57.1 → 55.3 dB) for almost no saving.
+So the threshold, a guess from synthetic patterns, happens to fall in the right
+place on these films; but the scale is narrow, and Film P, just above it, would
+have come out an eighth smaller.
 
 Two constraints shaped the implementation:
 
@@ -723,12 +723,12 @@ at another:
   |---|---|---|
   | 100 | 100% | none |
   | 50 | 85% (76-93%) | none |
-  | 35 | 73-89% (three scenes) | the asteroid pass |
+  | 35 | 73-89% (three scenes) | one of the three |
   | 0 | 56% (36-78%) | three films |
 
   The three at 0: the original red wall, a blue-black shadow (visible brightened
-  3x, faint at 1.6x), and a fast dark asteroid pass in a remux, a 64-pixel grid
-  faintly visible even unbrightened. 50 looked like 100 in all three. The saving
+  3x, faint at 1.6x), and a fast dark scene in a remux, a 64-pixel grid faintly
+  visible even unbrightened. 50 looked like 100 in all three. The saving
   is largest where the bias cost most, on grainy and dim films (bias 0 took one to
   36% of 100's size), and smallest on clean ones.
 - **ac-bias and a weak temporal filter** (`encode.ac_bias`, `encode.tf_strength`)
