@@ -3,7 +3,8 @@
 Calibration measures the grain the source has, the fine texture the encode kept
 of it, and the grain the table adds, and scales the table to match (see
 grain.strength_factor). One factor for the whole film left scenes apart: on
-Film B, SvtFgEssential's table wanted x0.59 in one window and x1.5 in another. So each scene gets its own factor, from windows inside it.
+Film B, SvtFgEssential's table wanted x0.59 in one window and x1.5 in another. So
+each scene gets its own factor, from windows inside it.
 
 The measure (a 3x3 median, verify.GRAIN_FILTER, on 10-bit) costs about 0.4
 core-seconds a 1080p frame, and decoding a whole film twice more than that, so
@@ -794,9 +795,9 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         "luma": film_corr[0], "cb": film_corr[1], "cr": film_corr[2],
         "drawn": [min(max(c or 0.0, 0.0), texture.SOFTEST) for c in film_corr],
         "lost_rms": film_rms}
-    # A chroma plane that lost nothing, or too little of it was measured (a
-    # black-and-white film's), gets none.
-    chroma = tuple(bool(film_rms[p]) for p in (1, 2))
+    # A chroma plane that lost next to nothing (a black-and-white film's), or that
+    # could not be measured, gets none.
+    chroma = tuple((film_rms[p] or 0.0) >= texture.LEAST_CHROMA for p in (1, 2))
 
     @functools.cache
     def corr_of(scene: int) -> tuple[float, float, float]:
@@ -874,7 +875,7 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
     first.unlink(missing_ok=True)
     log.info("  grain texture: neighbour correlation %s%s; strength calibrated scene by "
              "scene: %s", "/".join("-" if c is None else f"{c:.2f}" for c in film_corr),
-             "" if all(chroma) else " (no {} grain: the encode lost none)".format(
+             "" if all(chroma) else " (no {} grain: the encode lost next to none)".format(
                  " or ".join(n for n, on in zip(("Cb", "Cr"), chroma, strict=True) if not on)),
              calibration.describe())
     return Result(True, grainy, final)

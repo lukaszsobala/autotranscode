@@ -505,14 +505,28 @@ class TestLag1Calibration(unittest.TestCase):
 
     def test_a_black_and_white_film_gets_no_chroma_grain(self):
         lost = {0: self.sums(8, 16.0, 0.0, 0.3)}
-        for plane in (1, 2):
-            lost[0].lost[plane] = lost[0].right[plane] = lost[0].down[plane] = 0.0
+        for rms in (0.0, 0.04):            # 0.04: Night of the Living Dead's
+            with self.subTest(rms):
+                for plane in (1, 2):
+                    lost[0].lost[plane] = rms ** 2 * lost[0].count[plane]
+                    lost[0].right[plane] = lost[0].down[plane] = 0.0
+                added = {0: self.sums(8, 0.0, 4.0, 0.0)}
+                _, written, _, _ = self.run_lag1(lost, added)
+                body = grain.parse_entries(written["grain.tbl"])[3].body
+                self.assertIn("sCb 2 0 0 255 0", body)
+                self.assertIn("sCr 2 0 0 255 0", body)
+                self.assertTrue(any(line.startswith("sY 4") for line in body))
+
+    def test_weak_chroma_grain_is_put_back(self):
+        lost = {0: self.sums(8, 16.0, 0.0, 0.3)}
+        lost[0].lost[1] = 1.0 * lost[0].count[1]       # rms 1.0, as Apollo 11's Cr
+        lost[0].lost[2] = 0.1 * lost[0].count[2]       # rms 0.3
         added = {0: self.sums(8, 0.0, 4.0, 0.0)}
-        _, written, _, _ = self.run_lag1(lost, added)
+        _, written, notes, _ = self.run_lag1(lost, added)
         body = grain.parse_entries(written["grain.tbl"])[3].body
-        self.assertIn("sCb 2 0 0 255 0", body)
+        self.assertNotIn("sCb 2 0 0 255 0", body)
         self.assertIn("sCr 2 0 0 255 0", body)
-        self.assertTrue(any(line.startswith("sY 4") for line in body))
+        self.assertAlmostEqual(notes["film"][1], 0.5, places=3)
 
     def test_no_flat_areas_falls_back_to_the_estimates_texture(self):
         with unittest.mock.patch.object(scenegrain, "apply_estimate",

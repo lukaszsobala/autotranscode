@@ -251,6 +251,11 @@ FLAT_LIMIT = 24.0
 LUMA_RANGE = (64, 940)
 # Fewer pixels than this (16 blocks of luma) is no measure: the film's stands in.
 MIN_PIXELS = 16 * BLOCK * BLOCK
+# A chroma plane that lost less than this (10-bit rms) lost none. Half a step of a
+# 10-bit picture is rounding, and grain that weak cannot be drawn to measure: Night
+# of the Living Dead, in black and white, lost 0.01-0.04 and was given up to 0.4.
+LEAST_CHROMA = 0.5
+
 
 @dataclass(slots=True)
 class Sums:

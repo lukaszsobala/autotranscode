@@ -414,14 +414,15 @@ flat to measure.
 **What it guards against.**
 
 - *Grain or none.* A film gets no grain, in `"auto"`, only when its encode lost
-  none in flat areas; a chroma plane that lost none (a black-and-white film's)
-  gets none either. Otherwise the lost grain is put back at its own strength,
-  however weak, since calibration matches it. There used to be a cutoff, at 1.5
-  (rms, 10-bit) of lost luma grain, and before it x0.15 of the estimate. Neither
-  was measured, and grain jumped across it from none to full strength: a 4K web
-  release that lost 1.48 got none, Film O at 1.77 all of it, and Film L's
-  Cb grain (1.49-1.53) went on and off with the dark bias. At 1.5 the grain is
-  about a third of an 8-bit level.
+  none in flat areas. A chroma plane gets none when it lost less than half a
+  10-bit step (rms), which is rounding: a black-and-white film's. Otherwise the
+  lost grain is put back at its own strength, however weak, since calibration
+  matches it. There used to be a cutoff, at 1.5 (rms, 10-bit) of lost luma
+  grain, and before it x0.15 of the estimate. Neither was measured, and grain
+  jumped across it from none to full strength: a 4K web release that lost 1.48
+  got none, Film O at 1.77 all of it, and Film L's Cb grain (1.49-1.53) went on
+  and off with the dark bias. At 1.5 the grain is about a third of an 8-bit
+  level.
 - *Strength before calibration.* The estimate's scaling was set for its own
   filter, which amplifies noise more than lag 1 does (Charade's about twice
   in amplitude), so each scene's scaling is first multiplied by the ratio of the
