@@ -1,3 +1,86 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -814,6 +814,9 @@
+ }
+ 
+ #[derive(Parser, Debug)]
++// Names the patched build, so autotranscode can tell it from a stock 0.2.0,
++// which has no --version at all.
++#[clap(version = concat!(env!("CARGO_PKG_VERSION"), "+autotranscode.2"))]
+ pub struct Args {
+     #[clap(subcommand)]
+     command: Commands,
+--- a/src/parser/frame.rs
++++ b/src/parser/frame.rs
+@@ -551,13 +551,27 @@
+                     // There will always be at least 1 bit left that we can read
+                     let extra_byte = orig_input[len];
+                     let extra_bits_used = input.1;
++                    let disjoint = self.grain_disjoint;
++                    let cursor = &mut self.grain_cursor;
+                     if let Some(new_header) = self
+                         .incoming_grain_header
+                         .as_mut()
+                         .and_then(|segments| {
+-                            let mut segment = segments.iter_mut().find(|seg| {
++                            let covers = |seg: &GrainTableSegment| {
+                                 seg.start_time <= packet_ts && seg.end_time >= packet_ts
+-                            });
++                            };
++                            let found = if disjoint {
++                                let start = (*cursor).min(segments.len());
++                                (start..segments.len())
++                                    .chain(0..start)
++                                    .find(|&i| covers(&segments[i]))
++                            } else {
++                                segments.iter().position(covers)
++                            };
++                            if let Some(i) = found {
++                                *cursor = i;
++                            }
++                            let mut segment = found.map(|i| &mut segments[i]);
+                             if let Some(segment) = segment.as_mut() {
+                                 segment.grain_params.grain_seed = segment
+                                     .grain_params
+@@ -735,8 +749,13 @@
+         }
+         // overlap flag (1 bit)
+         data.push(params.overlap_flag);
+-        // clip_to_restricted_range flag (1 bit)
+-        data.push(params.clip_to_restricted_range);
++        // clip_to_restricted_range flag (1 bit). Tables carry no such flag, so
++        // follow the stream: clipping a full-range picture to 16-235 crushes its
++        // shadows and highlights wherever grain is applied.
++        data.push(
++            params.clip_to_restricted_range
++                && color_config.color_range == super::sequence::ColorRange::Limited,
++        );
+ 
+         self.packet_out.extend_from_slice(data.as_raw_slice());
+ 
+--- a/src/parser/obu.rs
++++ b/src/parser/obu.rs
+@@ -93,6 +93,11 @@
+                     pre_len - input.len()
+                 );
+                 if obu_header.has_size_field {
++                    // Skip the trailing bits before measuring: the header was written out
++                    // whole, trailing bits included, but the parser stops at the last
++                    // field, a byte short when the trailing bits fill a byte of their own.
++                    let adjustment = obu_size - (pre_len - input.len());
++                    input = &input[adjustment..];
+                     if WRITE {
+                         let bytes_written = self.packet_out.len() - packet_start_len;
+                         let bytes_taken = pre_input.len() - input.len();
+@@ -105,8 +110,6 @@
+                             );
+                         }
+                     }
+-                    let adjustment = obu_size - (pre_len - input.len());
+-                    input = &input[adjustment..];
+                 }
+ 
+                 Ok((input, Some(Obu::SequenceHeader(header))))
 --- a/src/parser/sequence.rs
 +++ b/src/parser/sequence.rs
 @@ -151,6 +151,7 @@
@@ -24,56 +107,38 @@
                  self.packet_out.extend_from_slice(&obu_out);
                  debug!(
                      "Writing updated sequence header of size {} to packet_out, total packet size \
---- a/src/parser/obu.rs
-+++ b/src/parser/obu.rs
-@@ -93,6 +93,11 @@
-                     pre_len - input.len()
-                 );
-                 if obu_header.has_size_field {
-+                    // Skip the trailing bits before measuring: the header was written out
-+                    // whole, trailing bits included, but the parser stops at the last
-+                    // field, a byte short when the trailing bits fill a byte of their own.
-+                    let adjustment = obu_size - (pre_len - input.len());
-+                    input = &input[adjustment..];
-                     if WRITE {
-                         let bytes_written = self.packet_out.len() - packet_start_len;
-                         let bytes_taken = pre_input.len() - input.len();
-@@ -105,8 +110,6 @@
-                             );
-                         }
-                     }
--                    let adjustment = obu_size - (pre_len - input.len());
--                    input = &input[adjustment..];
-                 }
- 
-                 Ok((input, Some(Obu::SequenceHeader(header))))
---- a/src/parser/frame.rs
-+++ b/src/parser/frame.rs
-@@ -735,8 +735,13 @@
+--- a/src/parser.rs
++++ b/src/parser.rs
+@@ -28,6 +28,12 @@
+     writer: Option<Output>,
+     packet_out: Vec<u8>,
+     incoming_grain_header: Option<Vec<GrainTableSegment>>,
++    // Tables whose segments are in time order and do not overlap (autotranscode
++    // writes them so, up to a segment per frame) are searched from where the last
++    // frame's segment was found: at most one segment covers a frame, so this finds
++    // what a search from the start would, without one for every frame.
++    grain_disjoint: bool,
++    grain_cursor: usize,
+     parsed: bool,
+     size: usize,
+     seen_frame_header: bool,
+@@ -66,6 +72,8 @@
+             big_order_hints: Default::default(),
+             grain_headers: Default::default(),
+             incoming_grain_header: None,
++            grain_disjoint: false,
++            grain_cursor: 0,
          }
-         // overlap flag (1 bit)
-         data.push(params.overlap_flag);
--        // clip_to_restricted_range flag (1 bit)
--        data.push(params.clip_to_restricted_range);
-+        // clip_to_restricted_range flag (1 bit). Tables carry no such flag, so
-+        // follow the stream: clipping a full-range picture to 16-235 crushes its
-+        // shadows and highlights wherever grain is applied.
-+        data.push(
-+            params.clip_to_restricted_range
-+                && color_config.color_range == super::sequence::ColorRange::Limited,
-+        );
+     }
  
-         self.packet_out.extend_from_slice(data.as_raw_slice());
- 
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -814,6 +814,9 @@
- }
- 
- #[derive(Parser, Debug)]
-+// Names the patched build, so autotranscode can tell it from a stock 0.2.0,
-+// which has no --version at all.
-+#[clap(version = concat!(env!("CARGO_PKG_VERSION"), "+autotranscode.1"))]
- pub struct Args {
-     #[clap(subcommand)]
-     command: Commands,
+@@ -83,6 +91,10 @@
+         Self {
+             reader: Some(reader),
+             writer: Some(writer),
++            grain_disjoint: incoming_frame_header.as_ref().is_some_and(|segments| {
++                segments.windows(2).all(|pair| pair[0].end_time < pair[1].start_time)
++            }),
++            grain_cursor: 0,
+             incoming_grain_header: incoming_frame_header,
+             packet_out: Vec::new(),
+             parsed: Default::default(),

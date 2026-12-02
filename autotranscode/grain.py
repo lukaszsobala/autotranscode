@@ -94,6 +94,8 @@ DENOISE_LADDER: tuple[tuple[float, str], ...] = (
 LIGHTEST_DENOISE = "hqdn3d=0.6:0.5:3:3"
 
 GRAIN_TABLE_HEADER = "filmgrn1"
+# grav1synth 0.2.0 adds this to a segment's seed at every frame it writes it to.
+GRAV1SYNTH_SEED_STEP = 10956
 WHOLE_VIDEO_END = 9_223_372_036_854_775_807
 
 
@@ -619,6 +621,44 @@ def parse_entries(raw: str) -> list[Entry]:
     return entries
 
 
+def check_entry(entry: Entry) -> None:
+    """Raise ValueError when an entry breaks the AV1 specification's limits on film
+    grain parameters (7.18.3, 6.8.20), which decoders enforce: dav1d refuses the
+    whole frame. Only what a table can say; 4:2:0 is assumed for chroma."""
+    if not entry.apply:
+        return
+    fields = {line.split()[0]: line.split()[1:] for line in entry.body}
+    try:
+        p = [int(v) for v in fields["p"]]
+        lag, ar_shift, scale_shift, scaling_shift = p[0], p[1], p[2], p[3]
+        if not (0 <= lag <= 3 and 6 <= ar_shift <= 9 and 0 <= scale_shift <= 3
+                and 8 <= scaling_shift <= 11):
+            raise ValueError(f"p {' '.join(fields['p'])}: a value out of range")
+        counts = {}
+        for name, most in (("sY", 14), ("sCb", 10), ("sCr", 10)):
+            values = [int(v) for v in fields[name]]
+            count = values[0]
+            points = values[1:1 + 2 * count]
+            if count > most or len(points) != 2 * count:
+                raise ValueError(f"{name}: {count} points, at most {most}")
+            xs, ys = points[0::2], points[1::2]
+            if any(b <= a for a, b in itertools.pairwise(xs)):
+                raise ValueError(f"{name}: point values must increase")
+            if any(not 0 <= v <= 255 for v in xs + ys):
+                raise ValueError(f"{name}: a value outside 0-255")
+            counts[name] = count
+        if p[4] == 0 and (counts["sCb"] == 0) != (counts["sCr"] == 0):
+            raise ValueError("sCb and sCr: in 4:2:0 both chroma planes need points, or neither")
+        positions = 2 * lag * (lag + 1)
+        for name, count in (("cY", positions), ("cCb", positions + 1), ("cCr", positions + 1)):
+            coeffs = [int(v) for v in fields[name]]
+            if len(coeffs) != count or any(not -128 <= c <= 127 for c in coeffs):
+                raise ValueError(f"{name}: {len(coeffs)} coefficients (want {count}), each "
+                                 "-128 to 127")
+    except (KeyError, IndexError) as exc:
+        raise ValueError(f"a grain entry lacks {exc}") from None
+
+
 def scale_entry(entry: Entry, luma: float, cb: float, cr: float) -> Entry:
     """The entry with its strength multiplied, per plane (see scale_table)."""
     if not entry.apply:
@@ -641,7 +681,7 @@ def frame_table(entries: list[Entry]) -> str:
     return "\n".join(out) + "\n"
 
 
-def retime(entries: list[Entry], stamps: list[int]) -> str:
+def retime(entries: list[Entry], stamps: list[int], exact_seeds: bool = False) -> str:
     """A table for a stream whose frames have packet timestamps `stamps` (in
     grav1synth's units, ms x 10,000, in display order), one entry per frame.
 
@@ -649,6 +689,9 @@ def retime(entries: list[Entry], stamps: list[int]) -> str:
     frame's timestamp to just before the next run's: so every frame falls in its
     own segment and no other, whatever the rounding. Runs keep their first frame's
     seed; grav1synth moves the seed on at every frame it applies a segment to.
+    With `exact_seeds`, each entry's seed is what its frame must get (less
+    grav1synth's step, texture.table_seed), and a run ends wherever that step
+    would not give the next frame its seed: chosen seeds then reach the stream.
     """
     if len(entries) != len(stamps):
         raise ValueError(f"{len(entries)} grain entries for a stream of {len(stamps)} frames")
@@ -657,7 +700,9 @@ def retime(entries: list[Entry], stamps: list[int]) -> str:
     out = [GRAIN_TABLE_HEADER]
     start = 0
     for index in range(1, len(entries) + 1):
-        if index < len(entries) and entries[index].same_grain(entries[start]):
+        if index < len(entries) and entries[index].same_grain(entries[start]) and (
+                not exact_seeds or entries[index].seed
+                == (entries[start].seed + (index - start) * GRAV1SYNTH_SEED_STEP) & 0xFFFF):
             continue
         entry = entries[start]
         begin = 0 if start == 0 else stamps[start]
@@ -782,8 +827,9 @@ CALIBRATION_FILE = "calibration.json"
 
 def keep_calibration(work: Path, measured: Sequence[float | None], keep: bool,
                      film: Sequence[float], scenes: dict[int, Sequence[float]] | None = None,
-                     frames_at_255: int = 0) -> None:
-    """Write CALIBRATION_FILE; `scenes` maps a scene's first frame to its factors."""
+                     frames_at_255: int = 0, texture: dict | None = None) -> None:
+    """Write CALIBRATION_FILE; `scenes` maps a scene's first frame to its factors,
+    `texture` holds lag-1 texture's measured and drawn correlations."""
     def r(values: Sequence[float | None]) -> list[float | None]:
         return [None if v is None else round(v, 3) for v in values]
     data: dict[str, object] = {"measured": r(measured), "keep": keep, "film": r(film)}
@@ -791,6 +837,9 @@ def keep_calibration(work: Path, measured: Sequence[float | None], keep: bool,
         data["scenes"] = {str(start): r(f) for start, f in sorted(scenes.items())}
     if frames_at_255:
         data["frames_at_255"] = frames_at_255
+    if texture:
+        data["texture"] = {k: (r(v) if isinstance(v, list) else
+                               None if v is None else round(v, 3)) for k, v in texture.items()}
     (work / CALIBRATION_FILE).write_text(json.dumps(data, separators=(",", ":")),
                                          encoding="utf-8")
 

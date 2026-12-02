@@ -49,7 +49,7 @@ class Toolchain:
     ffmpeg_version: str = ""
     svtav1_version: str = ""
     av1an_version: str = ""
-    # "0.2.0+autotranscode.1" from the patched build; "" from any other, which has
+    # "0.2.0+autotranscode.2" from the patched build; "" from any other, which has
     # no --version. See versions.py.
     grav1synth_version: str = ""
     mkvmerge_version: str = ""

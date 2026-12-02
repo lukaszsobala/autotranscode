@@ -223,10 +223,11 @@ class Grain:
     threshold_db: float = 44.0
     keep_table: bool = True
     # Denoise the picture before encoding when a grain table will put grain back.
-    # Off, because measured it bought nothing and cost detail: SVT-AV1 discards
-    # 4K grain by itself at any CRF from 22 to 32, so the denoised encode was no
-    # smaller (101% of the plain one), while the denoiser's temporal smoothing cost
-    # 1.3 dB of low-pass PSNR -- detail the encoder would otherwise have kept.
+    # Off: it trades detail for size, by an amount that depends on the source. On
+    # excerpts the denoised encode was 75-101% of the plain one's size, and those
+    # that shrank most lost most (a quarter smaller for 1.9-2.6 dB of low-pass
+    # PSNR); on a 4K HDR film SVT-AV1 had discarded the grain itself and it saved
+    # nothing (TECHNICAL.md, "Why film grain gets special treatment").
     denoise_before_encode: bool = False
     # Measure the applied grain against the source's and rescale the table to
     # match. grav1synth's tables came out about 40% too strong on the test film.
@@ -258,6 +259,15 @@ class Grain:
     # 4000 frames for each of the three streams take about 13 minutes.
     calibration_frames: int = 4000
     calibration_window: int = 4
+    # The grain's texture, for "svtfg" ("estimate" for any other estimator).
+    # "lag1": AV1 grain with lag-1 coefficients shaped after the source's measured
+    # grain (texture.py), seeds chosen against repeating patterns, and strength
+    # matched on total grain in flat areas. SvtFgEssential's lag-3 coefficients
+    # ring on fine grain and repeat with AV1's grain template (a woven swirl on
+    # Charade, arrowheads on Night of the Living Dead); it still gives the scaling
+    # curves, its brightness profile. "estimate": SvtFgEssential's coefficients
+    # and seeds as they are, calibrated on what a 3x3 median removes.
+    texture: str = "lag1"  # lag1 | estimate
 
 
 @dataclass(slots=True)
@@ -588,6 +598,8 @@ def validate(cfg: Config) -> None:
         raise ConfigError("tools.versions must be enforce or warn")
     if cfg.grain.mode not in {"auto", "always", "never"}:
         raise ConfigError("grain.mode must be auto, always or never")
+    if cfg.grain.texture not in {"lag1", "estimate"}:
+        raise ConfigError("grain.texture must be lag1 or estimate")
     if cfg.grain.analysis not in {"sampled", "full"}:
         raise ConfigError("grain.analysis must be sampled or full")
     if cfg.staging.min_free_multiple < 1.0:

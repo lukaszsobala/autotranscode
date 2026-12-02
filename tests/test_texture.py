@@ -1,0 +1,548 @@
+"""Lag-1 grain texture: AV1's grain generator, the texture's coefficients and seeds,
+flat-area measurement, and the calibration step that uses them."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from autotranscode import av1grain, config, grain, scenegrain, texture
+from autotranscode.probe import MediaInfo
+from autotranscode.tools import Toolchain
+
+ENTRY = grain.Entry(True, 6378, (
+    "p 3 7 0 11 0 1 128 192 256 128 192 256",
+    "sY 4 0 39 27 40 67 50 255 45",
+    "sCb 2 0 56 255 68",
+    "sCr 2 0 57 255 44",
+    "cY " + " ".join(["4"] * 24),
+    "cCb " + " ".join(["2"] * 25),
+    "cCr " + " ".join(["3"] * 25),
+))
+
+
+def make_chain() -> Toolchain:
+    return Toolchain(ffmpeg="ffmpeg", ffprobe="ffprobe", av1an="av1an",
+                     svtav1encapp="SvtAv1EncApp", grav1synth="grav1synth", mkvmerge="mkvmerge",
+                     svtfg="SvtFgEssential")
+
+
+def make_info(**overrides: Any) -> MediaInfo:
+    base: dict[str, Any] = dict(
+        path=Path("/library/Film (1975).mkv"), size_bytes=20_000_000_000, duration=7200.0,
+        container="matroska", codec="h264", width=64, height=64, pix_fmt="yuv420p",
+        bit_depth=8, fps=24.0, frames=48, video_bitrate=20_000_000)
+    base.update(overrides)
+    return MediaInfo(**base)
+
+
+class TestGenerator(unittest.TestCase):
+    """av1grain follows the spec closely enough to say what a seed draws."""
+
+    def test_the_same_seed_draws_the_same_template(self):
+        a = av1grain.template(1234, [-20, 51, 0, 51], 1, 7)
+        self.assertEqual(a.shape, (73, 82))
+        self.assertTrue(np.array_equal(a, av1grain.template(1234, [-20, 51, 0, 51], 1, 7)))
+        self.assertFalse(np.array_equal(a, av1grain.template(1235, [-20, 51, 0, 51], 1, 7)))
+
+    def test_white_grain_has_the_gaussian_tables_spread(self):
+        # 12-bit Gaussian values shifted to 10 bits: a quarter of the table's spread
+        spread = np.std(av1grain.GAUSSIAN_SEQUENCE) / 4
+        self.assertAlmostEqual(av1grain.template(99, [0, 0, 0, 0], 1, 7).std() / spread, 1.0,
+                               delta=0.05)
+
+    def test_every_block_is_cut_from_the_template(self):
+        seed = 777
+        t = av1grain.template(seed, [0, 0, 0, 0], 1, 7)
+        frame = av1grain.noise(seed, t, 128, 96, overlap=False)
+        block = frame[32:64, 32:64]
+        found = any(np.array_equal(block, t[oy:oy + 32, ox:ox + 32])
+                    for oy in range(9, 41, 2) for ox in range(9, 41, 2))
+        self.assertTrue(found)
+
+    def test_ar_offsets_are_the_causal_neighbours(self):
+        self.assertEqual(av1grain.offsets(1), [(-1, -1), (-1, 0), (-1, 1), (0, -1)])
+        self.assertEqual(len(av1grain.offsets(3)), 24)
+
+
+class TestShape(unittest.TestCase):
+
+    def test_balanced_grain_has_the_asked_correlation_and_no_lean(self):
+        for target in (0.1, 0.25, 0.4):
+            coeffs = texture.balanced(target)
+            c = texture.correlations(tuple(v / 128 for v in coeffs))
+            self.assertAlmostEqual((c["right"] + c["down"]) / 2, target, delta=0.01)
+            self.assertAlmostEqual(c["down_right"], c["down_left"], delta=0.01)
+            self.assertEqual(coeffs[1], coeffs[3])          # left = up
+            self.assertLessEqual(coeffs[0], 0)              # upper-left cancels the lean
+
+    def test_softer_than_the_ceiling_is_drawn_at_the_ceiling(self):
+        self.assertEqual(texture.balanced(0.8), texture.balanced(texture.SOFTEST))
+        self.assertEqual(texture.balanced(0.0), (0, 0, 0, 0))
+        self.assertEqual(texture.balanced(-0.2), (0, 0, 0, 0))
+
+    def test_levels_round_to_the_nearest_pool(self):
+        self.assertEqual(texture.level(0.37), 0.35)
+        self.assertEqual(texture.level(0.9), texture.SOFTEST)
+        self.assertEqual(texture.level(-1), 0.0)
+
+    def test_every_level_has_a_pool_of_distinct_seeds(self):
+        pools = texture.seed_pools()
+        self.assertEqual(set(pools), set(texture.LEVELS))
+        for seeds in pools.values():
+            self.assertGreaterEqual(len(seeds), 64)
+            self.assertEqual(len(set(seeds)), len(seeds))
+            self.assertTrue(all(0 < s <= 0xFFFF for s in seeds))   # 0 draws a constant
+
+
+class TestSeedOrder(unittest.TestCase):
+
+    def test_a_scene_draws_the_pool_shuffled_and_reshuffled_each_pass(self):
+        pool = tuple(range(100, 110))
+        seeds = texture.scene_seeds(pool, 480, 30)
+        self.assertEqual(len(seeds), 30)
+        for start in (0, 10, 20):
+            self.assertEqual(sorted(seeds[start:start + 10]), list(pool))
+        self.assertNotEqual(seeds[:10], seeds[10:20])
+        self.assertNotEqual(seeds[:10], list(pool))
+
+    def test_scenes_differ_and_the_same_scene_draws_the_same(self):
+        pool = tuple(range(1000))
+        self.assertEqual(texture.scene_seeds(pool, 7, 50), texture.scene_seeds(pool, 7, 50))
+        self.assertNotEqual(texture.scene_seeds(pool, 7, 50), texture.scene_seeds(pool, 8, 50))
+
+    def test_no_frame_repeats_the_seed_before_it(self):
+        pool = (1, 2, 3)
+        for first in range(50):
+            seeds = texture.scene_seeds(pool, first, 40, previous=2)
+            self.assertNotEqual(seeds[0], 2)
+            self.assertTrue(all(a != b for a, b in itertools.pairwise(seeds)))
+
+
+class TestEntries(unittest.TestCase):
+
+    def test_an_entry_becomes_lag_1_with_its_scaling_kept(self):
+        out = texture.textured(ENTRY, 0.4, 0.2, 0.1, 12345)
+        lines = {line.split()[0]: line.split()[1:] for line in out.body}
+        self.assertEqual(lines["p"][:2], ["1", "7"])
+        self.assertEqual(lines["p"][2:], ENTRY.body[0].split()[3:])
+        self.assertEqual(tuple(map(int, lines["cY"])), texture.balanced(0.4))
+        self.assertEqual(tuple(map(int, lines["cCb"])), (*texture.balanced(0.2), 0))
+        self.assertEqual(tuple(map(int, lines["cCr"])), (*texture.balanced(0.1), 0))
+        self.assertEqual(lines["sY"], ENTRY.body[1].split()[1:])
+        self.assertEqual((out.seed + grain.GRAV1SYNTH_SEED_STEP) & 0xFFFF, 12345)
+
+    def test_a_resonant_estimate_draws_stronger_than_lag_1(self):
+        charade = grain.Entry(True, 1, (
+            "p 3 6 0 11 0 1 128 192 256 128 192 256", "sY 2 0 40 255 40", "sCb 0", "sCr 0",
+            "cY 0 0 -4 7 6 1 -2 1 -7 20 -25 -14 1 2 -7 26 -51 53 14 -4 -1 13 -39 65",
+            "cCb " + " ".join(["0"] * 25), "cCr " + " ".join(["0"] * 25)))
+        self.assertGreater(texture.gain_ratio(charade, "cY", 0.45), 1.5)
+        self.assertAlmostEqual(texture.gain_ratio(charade, "cCb", 0.0), 1.0)
+
+    def test_an_entry_without_grain_is_left_alone(self):
+        empty = grain.Entry(False, 5, ())
+        self.assertIs(texture.textured(empty, 0.4, 0.4, 0.4, 1), empty)
+
+    def test_scaling_multiplies_each_plane(self):
+        out, over = texture.scaled(ENTRY, 2.0, 1.0, 0.5)
+        lines = {line.split()[0]: line.split()[1:] for line in out.body}
+        self.assertFalse(over)
+        self.assertEqual(lines["sY"], ["4", "0", "78", "27", "80", "67", "100", "255", "90"])
+        self.assertEqual(lines["sCb"], ["2", "0", "56", "255", "68"])
+        self.assertEqual(lines["sCr"], ["2", "0", "28", "255", "22"])
+        self.assertEqual(lines["p"][3], "11")
+
+    def test_room_above_255_comes_from_the_scaling_shift(self):
+        out, over = texture.scaled(ENTRY, 6.0, 1.0, 1.0)       # 50 x 6 = 300
+        lines = {line.split()[0]: line.split()[1:] for line in out.body}
+        self.assertFalse(over)
+        self.assertEqual(lines["p"][3], "10")                   # each point now means twice
+        self.assertEqual(lines["sY"][2:4], [str(round(39 * 6 / 2)), "27"])
+        self.assertEqual(lines["sCb"], ["2", "0", "28", "255", "34"])
+
+    def test_beyond_shift_8_the_grain_is_cut_short_and_said_so(self):
+        out, over = texture.scaled(ENTRY, 60.0, 1.0, 1.0)
+        self.assertTrue(over)
+        self.assertEqual(out.body[0].split()[4], "8")
+
+
+class TestSpecLimits(unittest.TestCase):
+
+    def test_one_chroma_plane_off_keeps_points_on_both(self):
+        # Cb on and Cr off once made every frame of a film undecodable: 4:2:0 wants
+        # points on both chroma planes or on neither.
+        out = texture.textured(ENTRY, 0.2, 0.2, 0.2, 5, chroma=(True, False))
+        grain.check_entry(out)
+        self.assertIn("sCr 2 0 0 255 0", out.body)
+
+    def test_entries_breaking_the_spec_are_refused(self):
+        grain.check_entry(ENTRY)
+        broken = {
+            "one chroma plane": ("sCr 0",),
+            "too many points": ("sY 15 " + " ".join(f"{i * 10} 5" for i in range(15)),),
+            "points out of order": ("sY 2 50 10 40 10",),
+            "a scaling over 255": ("sY 2 0 300 255 10",),
+            "a coefficient over 127": ("cY " + " ".join(["200"] * 24),),
+            "too few coefficients": ("cCb 1 2 3",),
+            "scaling_shift 7": ("p 3 7 0 7 0 1 128 192 256 128 192 256",),
+        }
+        for what, replacement in broken.items():
+            name = replacement[0].split()[0]
+            body = tuple(replacement[0] if line.split()[0] == name else line
+                         for line in ENTRY.body)
+            with self.subTest(what), self.assertRaises(ValueError):
+                grain.check_entry(grain.Entry(True, 1, body))
+
+
+class TestExactSeeds(unittest.TestCase):
+
+    def stream_seeds(self, table: str) -> list[int]:
+        seeds = []
+        for line in table.splitlines():
+            if line.startswith("E "):
+                seeds.append(int(line.split()[4]))
+        return seeds
+
+    def test_each_frame_gets_its_chosen_seed(self):
+        wanted = [100, 900, 300, 50]
+        entries = [grain.Entry(True, texture.table_seed(s), ENTRY.body) for s in wanted]
+        table = grain.retime(entries, [0, 420000, 840000, 1250000], exact_seeds=True)
+        self.assertEqual([(s + grain.GRAV1SYNTH_SEED_STEP) & 0xFFFF
+                          for s in self.stream_seeds(table)], wanted)
+
+    def test_frames_whose_seeds_follow_grav1synths_step_share_a_segment(self):
+        step = grain.GRAV1SYNTH_SEED_STEP
+        entries = [grain.Entry(True, (500 + k * step) & 0xFFFF, ENTRY.body) for k in range(3)]
+        table = grain.retime(entries, [0, 420000, 840000], exact_seeds=True)
+        self.assertEqual(self.stream_seeds(table), [500])
+
+    def test_without_exact_seeds_runs_keep_their_first_seed(self):
+        entries = [grain.Entry(True, s, ENTRY.body) for s in (1, 2, 3)]
+        self.assertEqual(self.stream_seeds(grain.retime(entries, [0, 1, 2])), [1])
+
+
+def planes(y: np.ndarray) -> list[np.ndarray]:
+    h, w = y.shape
+    flat = np.full((h // 2, w // 2), 512, dtype=np.float32)
+    return [y, flat, flat.copy()]
+
+
+class TestFlatMeasure(unittest.TestCase):
+    """Strength and texture of the lost grain, from flat blocks only."""
+
+    def setUp(self):
+        rng = np.random.default_rng(1)
+        h, w = 256, 256
+        base = np.full((h, w), 500.0, dtype=np.float32)
+        base[:, 128:] += 200 * rng.random((h, 128))        # busy half: not flat
+        base[:64, :128] = 20                               # black: grain clips there
+        self.base = base
+        self.white = rng.normal(0, 8, (h, w)).astype(np.float32)
+        smooth = rng.normal(0, 8, (h + 1, w + 1))
+        self.soft = ((smooth[:-1, :-1] + smooth[1:, :-1] + smooth[:-1, 1:] + smooth[1:, 1:])
+                     / 2).astype(np.float32)
+
+    def test_flat_blocks_skip_busy_and_black_areas(self):
+        blocks = texture.flat_blocks(self.base)
+        self.assertTrue(blocks)
+        for y, x in blocks:
+            self.assertLess(x, 128)
+            self.assertGreaterEqual(y, 64)
+
+    def test_strength_factor_is_the_ratio_of_grain_amplitudes(self):
+        blocks = texture.flat_blocks(self.base)
+        lost = texture.frame_sums(planes(self.base + self.white), planes(self.base), None, blocks)
+        added = texture.frame_sums(None, planes(self.base), planes(self.base + self.white / 2),
+                                   blocks)
+        lost.added, lost.added_count = added.added, added.added_count
+        self.assertAlmostEqual(present(lost.factor(0)), 2.0, delta=0.1)
+        # per pixel: a second pass over twice the frames gives the same factor
+        twice = texture.Sums.empty()
+        twice.add(added)
+        twice.add(added)
+        lost.added, lost.added_count = twice.added, twice.added_count
+        self.assertAlmostEqual(present(lost.factor(0)), 2.0, delta=0.1)
+        self.assertIsNone(lost.factor(1))       # no chroma grain synthesised
+
+    def test_correlation_tells_soft_grain_from_white(self):
+        blocks = texture.flat_blocks(self.base)
+        white = texture.frame_sums(planes(self.base + self.white), planes(self.base), None, blocks)
+        soft = texture.frame_sums(planes(self.base + self.soft), planes(self.base), None, blocks)
+        self.assertAlmostEqual(present(white.correlation(0)), 0.0, delta=0.05)
+        self.assertAlmostEqual(present(soft.correlation(0)), 0.5, delta=0.05)
+
+    def test_sums_add_up(self):
+        a = texture.Sums([1, 1, 1], [1.0] * 3, [2.0] * 3, [0.0] * 3, [0.0] * 3, [0.0] * 3, 2)
+        a.add(texture.Sums([1, 1, 1], [3.0] * 3, [1.0] * 3, [0.0] * 3, [0.0] * 3, [0.0] * 3, 3))
+        self.assertEqual((a.count, a.lost, a.added, a.frames), ([2] * 3, [4.0] * 3, [3.0] * 3, 5))
+
+
+def present(value):
+    if value is None:
+        raise AssertionError("expected a value")
+    return value
+
+
+class TestFlatAndAligned(unittest.TestCase):
+
+    def test_a_gradient_is_flat_but_texture_is_not(self):
+        y, x = np.mgrid[0:256, 0:256].astype(np.float32)
+        ramp = 300 + y + 0.5 * x                           # a gentle gradient everywhere
+        self.assertEqual(len(texture.flat_blocks(ramp)), 64)   # all flat once planes are fitted
+        busy = ramp + 60 * np.random.default_rng(2).standard_normal((256, 256))
+        self.assertEqual(texture.flat_blocks(busy.astype(np.float32)), [])
+
+    def test_frames_one_off_are_told_from_frames_in_place(self):
+        rng = np.random.default_rng(4)
+        scene = rng.normal(500, 80, (64, 400)).astype(np.float32)
+        frames = [texture.low_pass(np.roll(scene, 8 * n, axis=1)[:, :256]) for n in range(6)]
+        self.assertTrue(texture.aligned(frames[1:5], frames[1:5]))
+        self.assertFalse(texture.aligned(frames[1:5], frames[2:6]))
+        self.assertFalse(texture.aligned(frames[1:5], frames[0:4]))
+        still = [frames[0]] * 4
+        self.assertTrue(texture.aligned(still, still))
+        self.assertTrue(texture.aligned(frames[:2], frames[1:3]))      # too short to tell
+
+    def test_lag1_tables_always_carry_four_and_five_coefficients(self):
+        # av1-grain's parser wants 2 lag (lag + 1) luma and one more chroma, even when
+        # luma has no grain; grav1synth drops the luma term from the stream then.
+        no_luma = grain.Entry(True, 1, tuple("sY 0" if line.startswith("sY") else line
+                                             for line in ENTRY.body))
+        body = {line.split()[0]: line.split()[1:] for line in
+                texture.textured(no_luma, 0.3, 0.3, 0.3, 9).body}
+        self.assertEqual((len(body["cY"]), len(body["cCb"]), len(body["cCr"])), (4, 5, 5))
+
+
+class TestStepWindows(unittest.TestCase):
+    """Few keyframes: windows run to the next keyframe, every step-th frame measured."""
+
+    keys = (0, 577, 1154, 1731, 2308, 2885, 3462, 4039, 4616)
+
+    def test_scarce_keyframes_fill_the_budget_with_stepped_windows(self):
+        windows = scenegrain.plan_windows([0], self.keys, 5193, 2000, 4)
+        self.assertEqual(len(windows), 9)
+        self.assertTrue(all(w.step == 3 and w.start == w.keyframe + 1 for w in windows))
+        self.assertGreaterEqual(sum(w.frames for w in windows), 1700)
+        self.assertLessEqual(max(w.start + w.frames * w.step for w in windows), 5193)
+
+    def test_a_budget_beyond_the_film_measures_every_frame(self):
+        windows = scenegrain.plan_windows([0], self.keys, 5193, 9000, 4)
+        self.assertEqual(sum(w.frames for w in windows), 5193 - 9)
+        self.assertTrue(all(w.step == 1 for w in windows))
+
+    def test_plenty_of_keyframes_keep_short_windows(self):
+        windows = scenegrain.plan_windows([0, 100], list(range(0, 2000, 24)), 2000, 40, 4)
+        self.assertTrue(all(w.step == 1 and w.frames <= 4 for w in windows))
+
+    def test_stepped_windows_select_every_step_and_get_longer_to_finish(self):
+        window = scenegrain.Window(0, 577, 578, 192, 3)
+        times = [i / 24 for i in range(1200)]
+        argv = scenegrain.pair_command(
+            make_chain(), window, (Path("/s.mkv"), True, "", times, 0.0, 3.0),
+            (Path("/b.mkv"), False, "", times, 0.0, 0.0))
+        joined = " ".join(argv)
+        self.assertIn("trim=end_frame=576", joined)
+        self.assertIn("select=not(mod(n\\,3))", joined)
+        self.assertEqual(scenegrain.window_timeout(window), scenegrain.WINDOW_TIMEOUT * 36)
+        self.assertEqual(scenegrain.window_timeout(scenegrain.Window(0, 0, 1, 4)),
+                         scenegrain.WINDOW_TIMEOUT)
+
+
+class TestWindowLayout(unittest.TestCase):
+
+    def test_short_windows_take_a_core_each(self):
+        plan = scenegrain.layout(make_chain(), [scenegrain.Window(0, 0, 1, 4)])
+        self.assertEqual((plan.prefix, plan.threads), (("ffmpeg",), 1))
+
+    def test_long_windows_go_to_the_big_cores_two_at_a_time(self):
+        chain = Toolchain(ffmpeg="ffmpeg", ffprobe="ffprobe", av1an="", svtav1encapp="",
+                          grav1synth="", mkvmerge="", big_cores="4,5,6,7")
+        long = [scenegrain.Window(0, 0, 1, 192, 3)]
+        plan = scenegrain.layout(chain, long)
+        self.assertEqual(plan, scenegrain.Layout(("taskset", "-c", "4,5,6,7", "ffmpeg"), 2, 2))
+        times = [i / 24 for i in range(1200)]
+        argv = scenegrain.pair_command(chain, long[0], (Path("/s"), True, "", times, 0.0, 3.0),
+                                       (Path("/b"), False, "", times, 0.0, 0.0), plan=plan)
+        self.assertEqual(argv[:4], ["taskset", "-c", "4,5,6,7", "ffmpeg"])
+        self.assertEqual(argv.count("-threads"), 2)
+        self.assertEqual(argv[argv.index("-threads") + 1], "2")
+        # without big and little cores, long windows keep a core each
+        self.assertEqual(scenegrain.layout(make_chain(), long).prefix, ("ffmpeg",))
+
+
+class TestPairs(unittest.TestCase):
+
+    def test_a_side_by_side_frame_splits_into_its_two_pictures(self):
+        width, height = 6, 4
+        left_y = np.arange(24).reshape(4, 6)
+        right_y = 100 + left_y
+        u = np.arange(12).reshape(2, 6)        # chroma of both, side by side
+        v = 50 + u
+        frame = np.concatenate([np.hstack([left_y, right_y]).ravel(), u.ravel(), v.ravel()])
+        first, second = scenegrain._planes(frame, width, height)
+        self.assertTrue(np.array_equal(first[0], left_y))
+        self.assertTrue(np.array_equal(second[0], right_y))
+        self.assertTrue(np.array_equal(first[1], u[:, :3]))
+        self.assertTrue(np.array_equal(second[2], v[:, 3:]))
+
+    def test_the_pair_is_decoded_side_by_side_without_the_encodes_grain(self):
+        times = [i / 24 for i in range(48)]
+        window = scenegrain.Window(0, 24, 25, 4)
+        argv = scenegrain.pair_command(
+            make_chain(), window,
+            (Path("/s.mkv"), True, "bwdif", times, 0.0, scenegrain.SOURCE_SEEK),
+            (Path("/b.mkv"), False, "", times, 0.0, 0.0))
+        joined = " ".join(argv)
+        self.assertIn("hstack=inputs=2", joined)
+        self.assertIn("-f rawvideo -pix_fmt yuv420p10le -", joined)
+        self.assertIn("setpts=N", joined)
+        self.assertIn("crop=trunc(iw/2)*2:trunc(ih/2)*2", joined)
+        self.assertIn("-fps_mode passthrough -f rawvideo", joined)
+        self.assertIn("bwdif", joined)
+        second_input = argv.index("/b.mkv")
+        self.assertIn("film_grain", argv[argv.index("/s.mkv"):second_input])
+
+
+class TestLag1Calibration(unittest.TestCase):
+    """apply_lag1: texture from the source's grain, then strength in the same blocks."""
+
+    def sums(self, frames: int, lost: float, added: float, corr: float) -> texture.Sums:
+        n = 10_000 * frames
+        return texture.Sums([n] * 3, [lost * n] * 3, [added * n] * 3, [corr * lost * n] * 3,
+                            [corr * lost * n] * 3, [0.0] * 3, frames, [n] * 3)
+
+    def run_lag1(self, lost, added, cfg=None, entries=None):
+        cfg = cfg or config.Config()
+        stream = scenegrain.Stream([i * 416_666 for i in range(48)], [i / 24 for i in range(48)],
+                                   [0, 12, 24, 36])
+        windows = [scenegrain.Window(0, 0, 1, 4), scenegrain.Window(1, 24, 25, 4)]
+        written: dict[str, str] = {}
+
+        def keep_table(video, table, chain, output):
+            written[table.name] = table.read_text(encoding="utf-8")
+            return output
+
+        passes = [(lost, windows), (added, windows)]
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(scenegrain.essential, "load",
+                                           return_value=entries or [ENTRY] * 48), \
+                unittest.mock.patch.object(scenegrain, "read_stream", return_value=stream), \
+                unittest.mock.patch.object(scenegrain, "measure_flat",
+                                           side_effect=passes) as measured, \
+                unittest.mock.patch.object(scenegrain.grain, "apply_table",
+                                           side_effect=keep_table):
+            work = Path(tmp)
+            result = scenegrain.apply(make_info(), work / "base.mkv", work / "t.tbl", [0, 24],
+                                      make_chain(), cfg, work, "")
+            path = work / grain.CALIBRATION_FILE
+            notes = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        return result, written, notes, measured
+
+    def test_the_table_is_shaped_seeded_and_scaled(self):
+        cfg = config.Config()
+        lost = {0: self.sums(8, 16.0, 0.0, 0.3), 1: self.sums(8, 64.0, 0.0, 0.3)}
+        added = {0: self.sums(8, 0.0, 4.0, 0.0), 1: self.sums(8, 0.0, 4.0, 0.0)}
+        result, written, notes, measured = self.run_lag1(lost, added, cfg)
+        self.assertTrue(result.keep)
+        final = grain.parse_entries(written["grain.tbl"])
+        first = grain.parse_entries(written["grain_uncalibrated.tbl"])
+        self.assertEqual(len(first), 48)                    # a segment per frame
+        self.assertTrue(all(e.body[0].startswith("p 1 7") for e in final))
+        self.assertIn("cY " + " ".join(map(str, texture.balanced(0.3))), final[0].body)
+        # the uncalibrated table keeps the estimate's strength for its own filter
+        ratio = texture.gain_ratio(ENTRY, "cY", 0.3)
+        self.assertEqual(int(first[0].body[1].split()[3]), round(39 * ratio))
+        # scene 0 lost 16 against 4 added (x2), scene 1 64 (x4), the film 40 (x3.16):
+        # with 8 frames each and a prior of 8, each scene is pulled halfway to the film
+        film = (40 / 4) ** 0.5
+        prior = 2 * cfg.grain.calibration_window
+        for frame, own in ((0, 2.0), (30, 4.0)):
+            factor = scenegrain.shrink(own, film, 8, prior)
+            want, _ = texture.scaled(first[frame], factor, factor, factor)
+            self.assertEqual(final[frame].body[1], want.body[1])
+        self.assertAlmostEqual(notes["texture"]["luma"], 0.3, places=3)
+        self.assertAlmostEqual(notes["texture"]["lost_rms"][0], 40 ** 0.5, places=2)
+        pool = texture.seed_pools()[texture.level(0.3)]
+        drawn = [(e.seed + grain.GRAV1SYNTH_SEED_STEP) & 0xFFFF for e in first]
+        self.assertEqual(drawn[:24], texture.scene_seeds(pool, 0, 24))
+        self.assertEqual(drawn[24:], texture.scene_seeds(pool, 24, 24, drawn[23]))
+        # the second pass measures the windows the first kept
+        self.assertEqual(measured.call_args_list[1].args[1],
+                         [scenegrain.Window(0, 0, 1, 4), scenegrain.Window(1, 24, 25, 4)])
+
+    def test_negligible_grain_ends_after_one_pass(self):
+        lost = {0: self.sums(8, 1.0, 0.0, 0.3)}            # rms 1.0, below 1.5
+        result, written, notes, measured = self.run_lag1(lost, {})
+        self.assertFalse(result.keep)
+        self.assertEqual(measured.call_count, 1)
+        self.assertEqual(written, {})
+        self.assertFalse(notes["keep"])
+
+    def test_always_keeps_negligible_grain(self):
+        cfg = config.Config()
+        cfg.grain.mode = "always"
+        lost = {0: self.sums(8, 1.0, 0.0, 0.3)}
+        added = {0: self.sums(8, 0.0, 1.0, 0.0)}
+        result, _, _, _ = self.run_lag1(lost, added, cfg)
+        self.assertTrue(result.keep)
+
+    def test_a_black_and_white_film_gets_no_chroma_grain(self):
+        lost = {0: self.sums(8, 16.0, 0.0, 0.3)}
+        for plane in (1, 2):
+            lost[0].lost[plane] = 0.5 * lost[0].count[plane]   # rms 0.7
+        added = {0: self.sums(8, 0.0, 4.0, 0.0)}
+        _, written, _, _ = self.run_lag1(lost, added)
+        body = grain.parse_entries(written["grain.tbl"])[3].body
+        self.assertIn("sCb 2 0 0 255 0", body)
+        self.assertIn("sCr 2 0 0 255 0", body)
+        self.assertTrue(any(line.startswith("sY 4") for line in body))
+
+    def test_no_flat_areas_falls_back_to_the_estimates_texture(self):
+        with unittest.mock.patch.object(scenegrain, "apply_estimate",
+                                        return_value=scenegrain.Result(True, None, None)) as old:
+            self.run_lag1({}, {})
+        old.assert_called_once()
+
+    def test_grain_that_cannot_be_decoded_is_an_error(self):
+        lost = {0: self.sums(8, 16.0, 0.0, 0.3)}
+        with self.assertRaisesRegex(Exception, "could be decoded"):
+            self.run_lag1(lost, {})
+
+    def test_without_calibration_the_estimates_strength_is_kept(self):
+        cfg = config.Config()
+        cfg.grain.calibrate = False
+        lost = {0: self.sums(8, 16.0, 0.0, 0.3)}
+        _, written, _, measured = self.run_lag1(lost, {}, cfg)
+        self.assertEqual(measured.call_count, 1)
+        first = grain.parse_entries(written["grain_uncalibrated.tbl"])
+        ratio = texture.gain_ratio(ENTRY, "cY", 0.3)
+        self.assertEqual(int(first[0].body[1].split()[3]), round(39 * ratio))
+
+    def test_estimate_texture_takes_the_old_path(self):
+        cfg = config.Config()
+        cfg.grain.texture = "estimate"
+        with unittest.mock.patch.object(scenegrain, "apply_lag1") as lag1, \
+                unittest.mock.patch.object(scenegrain.essential, "load",
+                                           side_effect=RuntimeError("old path")), \
+                self.assertRaisesRegex(RuntimeError, "old path"):
+            scenegrain.apply(make_info(), Path("/b"), Path("/t"), [0], make_chain(), cfg,
+                             Path("/w"), "")
+        lag1.assert_not_called()
+
+    def test_the_texture_setting_is_checked(self):
+        cfg = config.Config()
+        cfg.grain.texture = "lag3"
+        with self.assertRaisesRegex(config.ConfigError, "grain.texture"):
+            config.validate(cfg)
+
+
+if __name__ == "__main__":
+    unittest.main()

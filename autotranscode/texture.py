@@ -1,0 +1,395 @@
+"""Grain texture: AV1's lag-1 grain shaped after the source's, and its strength
+measured in flat areas.
+
+SvtFgEssential fits AR coefficients of lag 3 that match the grain's correlation
+over three pixels. Film grain on a scan is often fine enough that its correlation
+is ~0.5 to the next pixel and ~0 two away; an AR filter gets there only with large
+coefficients of alternating sign, which ring (Charade: a resonance at 5.8 px, seen
+as a woven swirl), and AV1 cuts every block of a frame's grain from one small
+template, so whatever shape the filter draws repeats across the frame. Lag 1 with
+small coefficients draws no such shapes (TECHNICAL.md, "Grain texture").
+
+So the texture is lag 1, in a shape whose two diagonals are equally correlated
+(left and up alike, the upper-left neighbour negative to cancel the lean a causal
+filter has), softened to the source's measured correlation up to SOFTEST: above
+that the filter's tails grow long enough for the template to show again.
+
+Strength is then matched on total grain in flat areas, not on what a 3x3 median
+removes: the median sees 38% of a film's grain but 63% of lag-1 grain, which is
+finer, so matching it would leave lag-1 grain about a third too weak.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+from dataclasses import dataclass, field
+from functools import cache
+from importlib import resources
+
+import numpy as np
+
+from . import grain
+
+# The softest grain drawn: neighbour correlation of the lag-1 filter. Above ~0.45
+# its tails repeat visibly with the template (measured on NOTLD and Charade).
+SOFTEST = 0.45
+# Seed pools are scored for these neighbour correlations; a scene takes the
+# nearest at or below its own.
+LEVELS = (0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45)
+AR_SHIFT = 7            # coefficients in 1/128ths: lag 1 never needs more than +-1
+_GRID = 64              # frequency grid for the AR model's autocorrelation
+
+
+def _response(coeffs: tuple[float, ...], lag: int = 1) -> np.ndarray:
+    from .av1grain import offsets
+    wy = np.fft.fftfreq(_GRID)[:, None] * 2 * np.pi
+    wx = np.fft.fftfreq(_GRID)[None, :] * 2 * np.pi
+    a = np.ones((_GRID, _GRID), dtype=complex)
+    for c, (dr, dc) in zip(coeffs, offsets(lag), strict=True):
+        a -= c * np.exp(1j * (wy * dr + wx * dc))
+    return a
+
+
+def correlations(coeffs: tuple[float, ...], lag: int = 1) -> dict[str, float]:
+    """Normalised autocorrelation of the field an AR filter draws from white noise:
+    right, down, down-right, down-left neighbours, and the filter's gain."""
+    power = 1 / np.abs(_response(coeffs, lag)) ** 2
+    acf = np.real(np.fft.ifft2(power))
+    gain = acf[0, 0]
+    acf = acf / gain
+    return {"right": float(acf[0, 1]), "down": float(acf[1, 0]),
+            "down_right": float(acf[1, 1]), "down_left": float(acf[1, -1]),
+            "gain": float(gain)}
+
+
+def _shape(a: float, upper_left: float) -> tuple[float, float, float, float]:
+    # lag-1 order: (-1,-1) upper-left, (-1,0) up, (-1,1) upper-right, (0,-1) left
+    return (upper_left, a, 0.0, a)
+
+
+def _balance(a: float) -> float:
+    """The upper-left coefficient that makes both diagonals alike for left = up = a."""
+    lo, hi = -a, 0.0
+    for _ in range(25):
+        mid = (lo + hi) / 2
+        c = correlations(_shape(a, mid))
+        if c["down_right"] > c["down_left"]:
+            hi = mid
+        else:
+            lo = mid
+    return (lo + hi) / 2
+
+
+@cache
+def balanced(correlation: float) -> tuple[int, int, int, int]:
+    """Lag-1 luma or chroma coefficients (1/128ths) whose neighbour correlation is
+    `correlation`, capped at SOFTEST, with equal diagonals."""
+    target = min(max(correlation, 0.0), SOFTEST)
+    if target <= 0.005:
+        return (0, 0, 0, 0)
+    lo, hi = 0.0, 0.6
+    for _ in range(25):
+        a = (lo + hi) / 2
+        c = correlations(_shape(a, _balance(a)))
+        if (c["right"] + c["down"]) / 2 < target:
+            lo = a
+        else:
+            hi = a
+    a = (lo + hi) / 2
+    return tuple(round(v * 2 ** AR_SHIFT) for v in _shape(a, _balance(a)))  # type: ignore[return-value]
+
+
+def level(correlation: float) -> float:
+    """The seed pool level for a measured correlation: the nearest LEVELS entry."""
+    target = min(max(correlation, 0.0), SOFTEST)
+    return min(LEVELS, key=lambda v: abs(v - target))
+
+
+@cache
+def seed_pools() -> dict[float, tuple[int, ...]]:
+    """Seeds scored for each level (scripts/grain_seeds.py), as decoders see them."""
+    data = json.loads(resources.files("autotranscode").joinpath("grain_seeds.json")
+                      .read_text(encoding="utf-8"))
+    return {float(k): tuple(int(s) for s in v) for k, v in data["levels"].items()}
+
+
+def scene_seeds(pool: tuple[int, ...], first_frame: int, count: int,
+                previous: int | None = None) -> list[int]:
+    """Seeds for a scene's `count` frames: the pool in an order shuffled for this
+    scene, reshuffled at every pass through it, so neither consecutive scenes nor a
+    shot longer than the pool replay the same sequence. Keyed by the scene's first
+    frame, so a resumed run or regrain draws the same. A seed never follows itself
+    (`previous` is the frame before the scene's)."""
+    out: list[int] = []
+    rounds = 0
+    while len(out) < count:
+        order = list(pool)
+        random.Random(f"{first_frame}:{rounds}").shuffle(order)
+        last = out[-1] if out else previous
+        if len(order) > 1 and order[0] == last:
+            order.append(order.pop(0))
+        out += order
+        rounds += 1
+    return out[:count]
+
+
+def table_seed(stream_seed: int) -> int:
+    """The seed to write in a one-frame table segment so the stream gets `stream_seed`."""
+    return (stream_seed - grain.GRAV1SYNTH_SEED_STEP) % 65536
+
+
+# --- table entries --------------------------------------------------------------
+#
+# An entry's "p" line: ar_coeff_lag ar_coeff_shift grain_scale_shift scaling_shift
+# chroma_scaling_from_luma overlap_flag, then the chroma multipliers.
+SCALING_SHIFTS = (8, 11)
+
+
+def entry_coeffs(entry: grain.Entry, name: str) -> tuple[tuple[float, ...], int]:
+    """An entry's AR coefficients for "cY", "cCb" or "cCr" in real units (the
+    chroma planes' luma term left out), and their lag."""
+    fields = {line.split()[0]: line.split()[1:] for line in entry.body}
+    lag, shift = int(fields["p"][0]), int(fields["p"][1])
+    values = [int(v) / 2 ** shift for v in fields[name]]
+    return tuple(values[:2 * lag * (lag + 1)]), lag
+
+
+def gain_ratio(entry: grain.Entry, name: str, correlation: float) -> float:
+    """How much stronger the entry's own AR filter draws grain than the lag-1 one
+    for `correlation`: amplitude, from each filter's gain on white noise. The
+    estimate's scaling was set for its own filter, so multiplying by this keeps
+    its strength. Near-resonant filters clip in AV1's template, so this runs a
+    little high for them; calibration measures the rest."""
+    coeffs, lag = entry_coeffs(entry, name)
+    old = correlations(coeffs, lag)["gain"] if any(coeffs) else 1.0
+    new = correlations(tuple(v / 2 ** AR_SHIFT for v in balanced(correlation)))["gain"]
+    return math.sqrt(max(old, 1e-6) / new)
+
+
+def textured(entry: grain.Entry, luma: float, cb: float, cr: float, stream_seed: int,
+             strength: tuple[float, float, float] = (1.0, 1.0, 1.0),
+             chroma: tuple[bool, bool] = (True, True)) -> grain.Entry:
+    """The entry with lag-1 coefficients for these neighbour correlations and the
+    seed its frame should get; scaling curves (the brightness profile) kept and
+    multiplied by `strength` per plane (gain_ratio). A chroma plane that is False
+    in `chroma` gets no grain: its scaling points are set to zero.
+
+    Chroma grain is drawn independently of luma's (the luma term 0): the estimate's
+    coupling was fitted to its own lag-3 luma grain. The table format always takes
+    the luma term; grav1synth leaves it out of the stream when luma has no grain."""
+    if not entry.apply:
+        return entry
+    body = []
+    for line in entry.body:
+        fields = line.split()
+        if fields[0] == "p":
+            fields[1], fields[2] = "1", str(AR_SHIFT)
+            line = " ".join(fields)
+        elif fields[0] == "cY":
+            line = "cY " + " ".join(map(str, balanced(luma)))
+        elif fields[0] in ("cCb", "cCr"):
+            coeffs = balanced(cb if fields[0] == "cCb" else cr)
+            line = f"{fields[0]} " + " ".join(map(str, (*coeffs, 0)))
+        elif fields[0] in ("sCb", "sCr") and not chroma[0 if fields[0] == "sCb" else 1]:
+            # Points at zero, not no points: in 4:2:0 AV1 wants both chroma planes to
+            # have points or neither, and dav1d refuses a frame with only one.
+            line = f"{fields[0]} 2 0 0 255 0"
+        body.append(line)
+    shaped = grain.Entry(True, table_seed(stream_seed), tuple(body))
+    if strength != (1.0, 1.0, 1.0):
+        shaped, _ = scaled(shaped, *strength)
+    return shaped
+
+
+def scaled(entry: grain.Entry, luma: float, cb: float, cr: float) -> tuple[grain.Entry, bool]:
+    """The entry's strength multiplied per plane, and whether any scaling still
+    passed AV1's 255 after lowering scaling_shift to make room (8 is the least):
+    each step down doubles what a scaling point means."""
+    if not entry.apply:
+        return entry, False
+    factors = {"sY": luma, "sCb": cb, "sCr": cr}
+    lines = [line.split() for line in entry.body]
+    header = next(f for f in lines if f[0] == "p")
+    shift = int(header[4])
+    wanted: dict[int, list[float]] = {}
+    peak = 0.0
+    for number, fields in enumerate(lines):
+        if fields[0] in factors and len(fields) > 1:
+            count = int(fields[1])
+            values = [float(v) for v in fields[2:2 + 2 * count]]
+            for index in range(1, len(values), 2):
+                values[index] *= factors[fields[0]]
+                peak = max(peak, values[index])
+            wanted[number] = values
+    drop = 0
+    while peak / 2 ** drop > 255.5 and shift - drop > SCALING_SHIFTS[0]:
+        drop += 1
+    over = peak / 2 ** drop > 255.5
+    header[4] = str(shift - drop)
+    for number, values in wanted.items():
+        for index in range(1, len(values), 2):
+            values[index] = max(0, min(255, round(values[index] / 2 ** drop)))
+        fields = lines[number]
+        lines[number] = [fields[0], fields[1], *(str(int(v)) for v in values)]
+    return grain.replace_body(entry, tuple(" ".join(f) for f in lines)), over
+
+
+# --- measuring ------------------------------------------------------------------
+
+BLOCK = 32
+# Of a frame's blocks, the flattest share is measured: grain there is grain, not
+# picture the encode drew differently. Flatness is the grain-free encode's spread
+# in the block once a plane (a gentle gradient) is taken out.
+FLAT_SHARE = 0.25
+# ...and never a block with more structure than this (10-bit rms): the flattest
+# quarter cut at 11.5 and 13 on Night of the Living Dead and Charade, the median
+# block at about 16, so a frame of foliage or crowd measures nothing.
+FLAT_LIMIT = 24.0
+# 10-bit luma kept away from black and white, where grain clips.
+LUMA_RANGE = (64, 940)
+# Fewer pixels than this (16 blocks of luma) is no measure: the film's stands in.
+MIN_PIXELS = 16 * BLOCK * BLOCK
+# Lost grain weaker than this (rms, 10-bit) is none: no grain on that plane, and in
+# "auto" none at all when it is luma. It is where the old cutoff, x0.15 of
+# SvtFgEssential's estimate, fell on the films measured (estimates of 9-10).
+NEGLIGIBLE_RMS = 1.5
+
+
+@dataclass(slots=True)
+class Sums:
+    """Running sums over flat blocks, per plane (Y, U, V)."""
+
+    count: list[int]            # pixels summed
+    lost: list[float]           # sum of (source - encode)^2
+    added: list[float]          # sum of (with grain - encode)^2
+    right: list[float]          # sum of d(x) d(x+1) of the lost grain
+    down: list[float]           # sum of d(y) d(y+1)
+    lost_mean: list[float]      # sum of d, to remove the mean
+    frames: int = 0             # frames measured
+    # pixels summed in `added`: the passes are compared per pixel, never by sums
+    added_count: list[int] = field(default_factory=lambda: [0, 0, 0])
+
+    @classmethod
+    def empty(cls) -> Sums:
+        return cls([0] * 3, [0.0] * 3, [0.0] * 3, [0.0] * 3, [0.0] * 3, [0.0] * 3)
+
+    def add(self, other: Sums) -> None:
+        for name in ("count", "lost", "added", "right", "down", "lost_mean", "added_count"):
+            mine, theirs = getattr(self, name), getattr(other, name)
+            for p in range(3):
+                mine[p] += theirs[p]
+        self.frames += other.frames
+
+    def rms(self, plane: int) -> float | None:
+        """The lost grain's amplitude (10-bit rms), None on too few pixels."""
+        n = self.count[plane]
+        if n < MIN_PIXELS // (1 if plane == 0 else 4):
+            return None
+        mean = self.lost_mean[plane] / n
+        return math.sqrt(max(self.lost[plane] / n - mean * mean, 0.0))
+
+    def correlation(self, plane: int) -> float | None:
+        n = self.count[plane]
+        if n < MIN_PIXELS // (1 if plane == 0 else 4):
+            return None
+        mean = self.lost_mean[plane] / n
+        variance = self.lost[plane] / n - mean * mean
+        if variance <= 0:
+            return None
+        return ((self.right[plane] + self.down[plane]) / (2 * n) - mean * mean) / variance
+
+    def factor(self, plane: int) -> float | None:
+        """How much to scale the synthetic grain so it matches the lost grain,
+        per pixel: the two passes need not have measured the same pixels."""
+        least = MIN_PIXELS // (1 if plane == 0 else 4)
+        if (self.count[plane] < least or self.added_count[plane] < least
+                or self.added[plane] <= 0):
+            return None
+        return math.sqrt((self.lost[plane] / self.count[plane])
+                         / (self.added[plane] / self.added_count[plane]))
+
+
+_RAMP = np.arange(BLOCK, dtype=np.float32) - (BLOCK - 1) / 2
+_RAMP_NORM = float((_RAMP ** 2).sum() * BLOCK)
+
+
+def flatness(base_y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per block: the spread left once a plane is fitted (10-bit rms), and the mean."""
+    h, w = base_y.shape
+    rows, cols = h // BLOCK, w // BLOCK
+    tiles = base_y[:rows * BLOCK, :cols * BLOCK].reshape(rows, BLOCK, cols, BLOCK)
+    tiles = tiles.astype(np.float32)
+    mean = tiles.mean(axis=(1, 3))
+    d = tiles - mean[:, None, :, None]
+    gx = (d * _RAMP[None, None, None, :]).sum(axis=(1, 3)) / _RAMP_NORM
+    gy = (d * _RAMP[None, :, None, None]).sum(axis=(1, 3)) / _RAMP_NORM
+    variance = (d * d).mean(axis=(1, 3)) - (gx * gx + gy * gy) * _RAMP_NORM / BLOCK ** 2
+    return np.sqrt(np.maximum(variance, 0.0)), mean
+
+
+def flat_blocks(base_y: np.ndarray) -> list[tuple[int, int]]:
+    """Top-left corners of the flattest luma blocks within LUMA_RANGE."""
+    if base_y.shape[0] < BLOCK or base_y.shape[1] < BLOCK:
+        return []
+    spread, mean = flatness(base_y)
+    ok = (mean > LUMA_RANGE[0]) & (mean < LUMA_RANGE[1]) & (spread <= FLAT_LIMIT)
+    if not ok.any():
+        return []
+    cut = np.quantile(spread[ok], FLAT_SHARE)
+    picks = np.argwhere(ok & (spread <= cut))
+    return [(int(r) * BLOCK, int(c) * BLOCK) for r, c in picks]
+
+
+def low_pass(y: np.ndarray) -> np.ndarray:
+    """4x4 means: what is left of a picture once grain is averaged away."""
+    h, w = (y.shape[0] // 4) * 4, (y.shape[1] // 4) * 4
+    return y[:h, :w].astype(np.float32).reshape(h // 4, 4, w // 4, 4).mean(axis=(1, 3))
+
+
+def aligned(source: list[np.ndarray], encode: list[np.ndarray]) -> bool:
+    """Whether a window's source frames are the encode's, not one off: compared
+    low-passed, each source frame must match the encode's frame at its own place
+    at least as well as the one before or after. Too short to tell, or a still
+    shot where every offset matches alike, counts as aligned. In a stepped window
+    (scenegrain.plan_windows) the neighbours are a step apart, which no longer
+    tells a one-frame offset; windows are matched by timestamp, and this is the
+    backstop for when timestamps disagree."""
+    if len(source) < 3 or len(source) != len(encode):
+        return True
+
+    def mismatch(shift: int) -> float:
+        pairs = [(source[n], encode[n + shift]) for n in range(1, len(source) - 1)]
+        return float(np.mean([np.mean((s - e) ** 2) for s, e in pairs]))
+
+    here = mismatch(0)
+    return here <= 1.1 * min(mismatch(-1), mismatch(1)) + 1e-6
+
+
+def frame_sums(source: list[np.ndarray] | None, base: list[np.ndarray],
+               grainy: list[np.ndarray] | None, blocks: list[tuple[int, int]]) -> Sums:
+    """Sums over `blocks` (luma coordinates) of one frame's planes (Y, U, V);
+    either `source` or `grainy` may be missing, for the pass that lacks it."""
+    out = Sums.empty()
+    for plane in range(3):
+        step = 1 if plane == 0 else 2
+        size = BLOCK // step
+        b = base[plane]
+        for y, x in blocks:
+            ys, xs = y // step, x // step
+            win = (slice(ys, ys + size), slice(xs, xs + size))
+            ref = b[win].astype(np.float32)
+            if source is not None:
+                d = source[plane][win].astype(np.float32) - ref
+                out.lost[plane] += float((d * d).sum())
+                out.lost_mean[plane] += float(d.sum())
+                out.right[plane] += float((d[:, 1:] * d[:, :-1]).sum()) * size / (size - 1)
+                out.down[plane] += float((d[1:, :] * d[:-1, :]).sum()) * size / (size - 1)
+            if grainy is not None:
+                g = grainy[plane][win].astype(np.float32) - ref
+                out.added[plane] += float((g * g).sum())
+                out.added_count[plane] += size * size
+            if source is not None:
+                out.count[plane] += size * size
+    return out

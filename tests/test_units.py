@@ -5072,8 +5072,10 @@ class TestEssentialParts(unittest.TestCase):
 class TestSceneCalibration(unittest.TestCase):
     def test_windows_skip_the_keyframe_and_stay_in_their_scene(self):
         windows = scenegrain.plan_windows([0, 100], [0, 50, 100, 150], 200, 10_000, 4)
+        # A budget beyond the film: each window runs to the next keyframe (stepped
+        # windows, plan_windows), still after its keyframe and inside its scene.
         self.assertEqual([(w.keyframe, w.start, w.frames) for w in windows],
-                         [(0, 1, 4), (50, 51, 4), (100, 101, 4), (150, 151, 4)])
+                         [(0, 1, 49), (50, 51, 49), (100, 101, 49), (150, 151, 49)])
         self.assertEqual([w.scene for w in windows], [0, 0, 1, 1])
 
     def test_every_scene_gets_a_window_before_any_gets_two(self):
@@ -5948,6 +5950,8 @@ class TestSceneCuts(unittest.TestCase):
     def test_the_grain_method_names_the_estimator_build(self):
         cfg = config.Config()
         chain = make_chain(svtfg_commit="9f7ebdc5ffbe3c135b223dd618d5155b43427703")
+        self.assertEqual(pipeline.grain_method(cfg, chain), "svtfg 9f7ebdc5ffbe lag1")
+        cfg.grain.texture = "estimate"
         self.assertEqual(pipeline.grain_method(cfg, chain), "svtfg 9f7ebdc5ffbe")
         cfg.grain.estimator = "svt"
         self.assertEqual(pipeline.grain_method(cfg, chain), "")
@@ -5964,7 +5968,7 @@ class TestSceneCuts(unittest.TestCase):
             cfg.paths.work_dir = str(Path(tmp) / "work")
             target = regrain.Target(output, Record(source=str(source), status="done",
                                                    output=str(output)))
-            current = cuts.attachment_text([0, 9], 20, "svtfg 9f7ebdc5ffbe")
+            current = cuts.attachment_text([0, 9], 20, "svtfg 9f7ebdc5ffbe lag1")
             with unittest.mock.patch.object(regrain, "kept_text", return_value=current), \
                     unittest.mock.patch.object(regrain, "probe") as probed:
                 outcome = regrain.regrain_one(target, chain, cfg, unittest.mock.Mock())
@@ -5982,6 +5986,30 @@ class TestSceneCuts(unittest.TestCase):
         text = cuts.attachment_text([0, 58, 125], 200, "svtfg abc")
         self.assertEqual(cuts.parse(text, None), cuts.Kept([0, 58, 125], "svtfg abc"))
         self.assertIsNone(cuts.parse('{"frames": 100, "scene_starts": [0, 100]}', None))
+
+
+class TestRegrainVideoOnly(unittest.TestCase):
+    """A film with no audio or subtitles: its scene list alone beside the video."""
+
+    def test_the_scene_list_alone_is_not_taken_apart(self):
+        film = regrain.Track(0, "video", "", True, ())
+        scenes = regrain.Track(1, "attachment", "", False,
+                               (("filename", cuts.ATTACHMENT), ("mimetype", "application/json")))
+        found = regrain.carried([film, scenes])
+        self.assertEqual(found, [film])
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(regrain, "run") as ran:
+            output = Path(tmp) / "f.mkv"
+            output.write_bytes(b"x")
+            _, rest = regrain.take_apart(make_chain(), output, found, film, Path(tmp))
+        self.assertIsNone(rest)
+        self.assertNotIn("-map_chapters", ran.call_args.args[0])
+
+    def test_other_tracks_keep_the_scene_list_with_them(self):
+        film = regrain.Track(0, "video", "", True, ())
+        audio = regrain.Track(1, "audio", "eng", True, ())
+        scenes = regrain.Track(2, "attachment", "", False, (("filename", cuts.ATTACHMENT),))
+        self.assertEqual(regrain.carried([film, audio, scenes]), [film, audio, scenes])
 
 
 class TestStagedRegrain(unittest.TestCase):

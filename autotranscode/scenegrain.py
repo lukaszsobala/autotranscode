@@ -20,17 +20,21 @@ from __future__ import annotations
 
 import bisect
 import concurrent.futures
+import functools
 import math
 import os
 import shlex
 import statistics
 import subprocess
+import tempfile
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import essential, grain, verify
+import numpy as np
+
+from . import essential, grain, texture, verify
 from .config import Config
 from .encode import frame_times
 from .probe import MediaInfo
@@ -87,7 +91,8 @@ class Window:
     scene: int      # index into the scene starts
     keyframe: int   # the encode's keyframe it is decoded from
     start: int      # its first frame
-    frames: int
+    frames: int     # frames measured
+    step: int = 1   # every step-th frame from `start` is measured
 
 
 def scene_of(starts: Sequence[int], frame: int) -> int:
@@ -114,17 +119,34 @@ def plan_windows(scene_starts: Sequence[int], keyframes: Sequence[int], frames: 
                  budget: int, length: int) -> list[Window]:
     """Windows of up to `length` frames just after keyframes, about `budget`
     frames in all: first one in each scene, longest scenes first, then a second
-    in each that has room, and so on, spread out within each scene."""
+    in each that has room, and so on, spread out within each scene.
+
+    When the keyframes are too few to fill the budget (a short excerpt: one with 9
+    keyframes was calibrated on 36 frames, and its grain came out 38% strong over
+    the whole), each keyframe's window runs to the next keyframe instead, every
+    `step`-th frame measured, the step set to fill the budget: each stretch is
+    decoded once."""
     starts = sorted({s for s in scene_starts if 0 <= s < frames} | {0})
     keys = sorted(k for k in set(keyframes) if 0 <= k < frames)
-    candidates: dict[int, list[Window]] = {}
+    spans = []
     for number, key in enumerate(keys):
         scene = scene_of(starts, key)
         scene_end = starts[scene + 1] if scene + 1 < len(starts) else frames
         stop = min(scene_end, keys[number + 1] if number + 1 < len(keys) else frames)
-        count = min(length, stop - key - 1)
-        if count >= 1:
-            candidates.setdefault(scene, []).append(Window(scene, key, key + 1, count))
+        if stop - key - 1 >= 1:
+            spans.append((scene, key, stop))
+    room = sum(min(length, stop - key - 1) for _, key, stop in spans)
+    whole = sum(stop - key - 1 for _, key, stop in spans)
+    step = 0
+    if room < budget and whole > room:
+        step = max(1, -(-whole // budget))
+    candidates: dict[int, list[Window]] = {}
+    for scene, key, stop in spans:
+        if step:
+            window = Window(scene, key, key + 1, max(1, (stop - key - 1) // step), step)
+        else:
+            window = Window(scene, key, key + 1, min(length, stop - key - 1))
+        candidates.setdefault(scene, []).append(window)
     ordered = {scene: [found[i] for i in _spread(len(found))]
                for scene, found in candidates.items()}
     by_length = sorted(ordered, key=lambda scene: -((starts[scene + 1] if scene + 1 < len(starts)
@@ -160,10 +182,15 @@ class Energies:
     with_grain: tuple[float, float, float]
 
 
+def _every(window: Window) -> list[str]:
+    """The filter keeping every step-th frame of a stepped window, if it is one."""
+    return [f"select=not(mod(n\\,{window.step}))"] if window.step > 1 else []
+
+
 def window_command(chain: Toolchain, window: Window, source: Path, source_times: Sequence[float],
                    source_origin: float, base: Path, grainy: Path, stream: Stream,
                    stream_origin: float, prefilter: str, stats: Sequence[Path],
-                   software: bool = False) -> list[str]:
+                   software: bool = False, cpu: Layout | None = None) -> list[str]:
     """One ffmpeg measuring a window in the source, the encode without grain and
     the encode with it, each into its own psnr stats file (verify's grain measure).
     `software` decodes all three in software, whatever hardware matched."""
@@ -179,7 +206,8 @@ def window_command(chain: Toolchain, window: Window, source: Path, source_times:
 
     # One thread each for dav1d and the graph: several windows run at once, one
     # per core, and ffmpeg's default of a thread per core in each made ~25 wait.
-    single = ["-threads", "1"]
+    cpu = cpu or Layout((chain.ffmpeg,), 1, 1)
+    single = ["-threads", str(cpu.threads)]
     plan = [(source, source_times, source_origin, decoder(source, True), prefilter,
              SOURCE_SEEK),
             (base, stream.times, stream_origin,
@@ -193,7 +221,8 @@ def window_command(chain: Toolchain, window: Window, source: Path, source_times:
         inputs += [*decode, "-noaccurate_seek", "-ss", f"{seek:.4f}", "-copyts",
                    "-i", str(path)]
         chain_filters = ([pre] if pre else []) + [
-            f"select=gte(t\\,{middle:.6f})", f"trim=end_frame={window.frames}",
+            f"select=gte(t\\,{middle:.6f})",
+            f"trim=end_frame={window.frames * window.step}", *_every(window),
             "format=yuv420p10le", f"split=2[r{number}][p{number}]"]
         graph.append(f"[{number}:v]{','.join(chain_filters)};"
                      f"[p{number}]{verify.GRAIN_FILTER}[d{number}];"
@@ -201,12 +230,39 @@ def window_command(chain: Toolchain, window: Window, source: Path, source_times:
     outputs: list[str] = []
     for number in range(len(plan)):
         outputs += ["-map", f"[o{number}]", "-f", "null", "-"]
-    return [chain.ffmpeg, "-hide_banner", "-nostats", "-v", "error", "-y", *inputs,
-            "-filter_complex_threads", "1", "-filter_complex", ";".join(graph), *outputs]
+    return [*cpu.prefix, "-hide_banner", "-nostats", "-v", "error", "-y", *inputs,
+            "-filter_complex_threads", str(cpu.threads), "-filter_complex", ";".join(graph),
+            *outputs]
 
 
-# Seconds a calibration window may take; a few is usual.
+# Seconds a calibration window of up to 16 decoded frames may take; a few is usual.
+# A longer (stepped) window gets as much again for every 16 frames it decodes.
 WINDOW_TIMEOUT = 180
+
+
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """How calibration's windows share the CPU."""
+    prefix: tuple[str, ...]     # what ffmpeg is run as
+    threads: int                # decoding threads per input
+    processes: int              # windows at once
+
+
+def layout(chain: Toolchain, windows: Sequence[Window]) -> Layout:
+    """A window per core, each single-threaded, for short windows: 0.89 s a window
+    on an RK3588 against 1.09 for four at ffmpeg's default threads. Stepped windows
+    are few and long, and the ones that land on little cores (an A55 takes about
+    twice an A76's time) hold up the rest: they run two at a time on the big cores,
+    two decoding threads each."""
+    long = any(window.step > 1 or window.frames > 16 for window in windows)
+    if long and chain.big_cores:
+        big = len(chain.big_cores.split(","))
+        return Layout(("taskset", "-c", chain.big_cores, chain.ffmpeg), 2, max(1, big // 2))
+    return Layout((chain.ffmpeg,), 1, os.cpu_count() or 2)
+
+
+def window_timeout(window: Window) -> float:
+    return WINDOW_TIMEOUT * max(1.0, window.frames * window.step / 16)
 
 # The source is sought from this far before the window: its keyframes are not
 # the encode's, so the seek lands wherever the source's last one before was.
@@ -230,6 +286,8 @@ def measure(chain: Toolchain, windows: Sequence[Window], source: Path, base: Pat
     stream_origin = essential.start_time(chain, base)
     folder = work / "calibration"
     folder.mkdir(parents=True, exist_ok=True)
+    plan = layout(chain, windows)
+    processes = min(processes, plan.processes)
 
     # One graph decoding the source on h264_rkmpp and the encode twice once hung
     # for hours on jellyfin-ffmpeg 8.1.3-2 (TECHNICAL.md, "Why verify decodes each
@@ -248,7 +306,7 @@ def measure(chain: Toolchain, windows: Sequence[Window], source: Path, base: Pat
         stats = [folder / f"{number:05d}-{name}.log" for name in ("src", "base", "grain")]
         argv = window_command(chain, window, source, source_times, source_origin, base,
                               grainy, stream, stream_origin, prefilter, stats,
-                              software.is_set())
+                              software.is_set(), plan)
         if children.stopping.is_set():
             raise CommandError(argv, -1, "stopped")
         log.debug("exec: %s", shlex.join(argv))
@@ -258,7 +316,7 @@ def measure(chain: Toolchain, windows: Sequence[Window], source: Path, base: Pat
                               env=child_env(chain.bin_dirs)) as child:
             children.add(child)
             try:
-                _, err = child.communicate(timeout=WINDOW_TIMEOUT)
+                _, err = child.communicate(timeout=window_timeout(window))
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.communicate()
@@ -266,7 +324,8 @@ def measure(chain: Toolchain, windows: Sequence[Window], source: Path, base: Pat
                     software.set()
                     log.warning("  a calibration window hung; decoding in software "
                                 "from now on")
-                raise CommandError(argv, -1, f"timed out after {WINDOW_TIMEOUT}s") from None
+                raise CommandError(argv, -1, f"timed out after {window_timeout(window):.0f}s"
+                                   ) from None
             finally:
                 children.discard(child)
         if child.returncode:
@@ -309,6 +368,172 @@ def measure(chain: Toolchain, windows: Sequence[Window], source: Path, base: Pat
                             (t[3] / counts[scene], t[4] / counts[scene], t[5] / counts[scene]),
                             (t[6] / counts[scene], t[7] / counts[scene], t[8] / counts[scene]))
             for scene, t in sums.items()}
+
+
+# --- measuring in flat areas (grain.texture "lag1") -------------------------------
+
+
+def pair_command(chain: Toolchain, window: Window, first: tuple[Path, bool, str, Sequence[float],
+                 float, float], second: tuple[Path, bool, str, Sequence[float], float, float],
+                 software: bool = False, plan: Layout | None = None) -> list[str]:
+    """One ffmpeg decoding a window of two streams side by side, as raw 10-bit
+    4:2:0 on stdout. Each stream is (path, grain, prefilter, frame times, origin,
+    seek margin): a margin of 0 seeks to the window's keyframe (the encode), more
+    seeks that far before the window (the source, whose keyframes differ)."""
+    plan = plan or Layout((chain.ffmpeg,), 1, 1)
+    inputs: list[str] = []
+    graph: list[str] = []
+    start = window.start
+    for number, (path, with_grain, pre, times, origin, margin) in enumerate((first, second)):
+        decode = verify.decode_args(chain, path, grain=with_grain, software=software)
+        if not with_grain:
+            decode = [*decode, *verify.GRAIN_OFF]
+        seek_to = times[window.keyframe] if margin == 0.0 else times[start] - margin
+        seek = max(0.0, seek_to - origin + (0.0005 if margin == 0.0 else 0.0))
+        middle = (times[start - 1] + times[start]) / 2 if start > 0 else -1.0
+        inputs += [*decode, "-threads", str(plan.threads), "-noaccurate_seek",
+                   "-ss", f"{seek:.4f}",
+                   "-copyts", "-i", str(path)]
+        filters = ([pre] if pre else []) + [
+            f"select=gte(t\\,{middle:.6f})",
+            f"trim=end_frame={window.frames * window.step}", *_every(window),
+            # Both streams numbered alike, so hstack pairs frame n with frame n;
+            # an odd width or height cropped by one, so 4:2:0 planes split evenly.
+            "settb=1/25", "setpts=N", "crop=trunc(iw/2)*2:trunc(ih/2)*2",
+            "format=yuv420p10le"]
+        graph.append(f"[{number}:v]{','.join(filters)}[v{number}]")
+    graph.append("[v0][v1]hstack=inputs=2[out]")
+    return [*plan.prefix, "-hide_banner", "-nostats", "-v", "error", "-y", *inputs,
+            "-filter_complex_threads", str(plan.threads), "-filter_complex", ";".join(graph),
+            # passthrough: a raw output otherwise takes the input's frame rate and
+            # repeats frames to fill it (a 59.94 fps source gave 96 frames for 40).
+            "-map", "[out]", "-fps_mode", "passthrough", "-f", "rawvideo",
+            "-pix_fmt", "yuv420p10le", "-"]
+
+
+def _planes(frame: np.ndarray, width: int,
+            height: int) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """The two pictures of a side-by-side yuv420p10le frame, plane by plane."""
+    cw, ch = (2 * width + 1) // 2, (height + 1) // 2
+    y = frame[:2 * width * height].reshape(height, 2 * width)
+    u = frame[2 * width * height:2 * width * height + cw * ch].reshape(ch, cw)
+    v = frame[2 * width * height + cw * ch:2 * width * height + 2 * cw * ch].reshape(ch, cw)
+    half = cw // 2
+    return ([y[:, :width], u[:, :half], v[:, :half]],
+            [y[:, width:], u[:, half:], v[:, half:]])
+
+
+def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, base: Path,
+                 size: tuple[int, int], *, source: Path | None = None, prefilter: str = "",
+                 grainy: Path | None = None,
+                 processes: int = 2) -> tuple[dict[int, texture.Sums], list[Window]]:
+    """Flat-area sums per scene (texture.frame_sums) from every window: the source
+    against the encode without grain, or the encode with grain against it; and
+    the windows measured. Against the source, a window whose frames do not line up
+    with the encode's (texture.aligned) is left out: its difference would be
+    motion, not grain."""
+    width, height = size[0] // 2 * 2, size[1] // 2 * 2
+    if source is not None:
+        source_times = frame_times(chain, source)
+        if len(source_times) != len(stream.times):
+            raise essential.Mismatch(f"the source has {len(source_times)} frames, the encode "
+                                     f"{len(stream.times)}")
+        source_origin = essential.start_time(chain, source)
+    stream_origin = essential.start_time(chain, base)
+    plain = (base, False, "", stream.times, stream_origin, 0.0)
+    if source is not None:
+        pair = ((source, True, prefilter, source_times, source_origin, SOURCE_SEEK), plain)
+        hardware = [(source, True), (base, False)]
+    elif grainy is not None:
+        pair = (plain, (grainy, True, "", stream.times, stream_origin, 0.0))
+        hardware = [(base, False), (grainy, True)]
+    else:
+        raise ValueError("measure_flat needs the source or the encode with grain")
+    frame_bytes = 2 * (2 * width * height + 2 * ((2 * width + 1) // 2) * ((height + 1) // 2))
+    plan = layout(chain, windows)
+    processes = min(processes, plan.processes)
+    software = threading.Event()
+    children = Children()
+
+    def one(window: Window) -> tuple[Window, texture.Sums | None]:
+        if software.is_set():
+            return attempt(window)
+        return verify.with_fallback(chain, hardware, lambda: attempt(window), children.stopping)
+
+    def attempt(window: Window) -> tuple[Window, texture.Sums | None]:
+        argv = pair_command(chain, window, *pair, software=software.is_set(), plan=plan)
+        if children.stopping.is_set():
+            raise CommandError(argv, -1, "stopped")
+        log.debug("exec: %s", shlex.join(argv))
+        sums = texture.Sums.empty()
+        lows: tuple[list[np.ndarray], list[np.ndarray]] = ([], [])
+        # stderr to a file, not a pipe: read only after stdout ends, a pipe that
+        # filled with warnings would stop ffmpeg, and with it stdout, until the timeout.
+        with tempfile.TemporaryFile() as errors, \
+                subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=errors, env=child_env(chain.bin_dirs)) as child:
+            children.add(child)
+            timer = threading.Timer(window_timeout(window), child.kill)
+            timer.start()
+            try:
+                assert child.stdout is not None
+                while True:
+                    raw = child.stdout.read(frame_bytes)
+                    if len(raw) < frame_bytes:
+                        break
+                    first, second = _planes(np.frombuffer(raw, dtype="<u2"), width, height)
+                    plain_planes = second if source is not None else first
+                    if source is not None:
+                        lows[0].append(texture.low_pass(first[0]))
+                        lows[1].append(texture.low_pass(second[0]))
+                    blocks = texture.flat_blocks(plain_planes[0])
+                    sums.add(texture.frame_sums(first if source is not None else None,
+                                                plain_planes,
+                                                second if grainy is not None else None,
+                                                blocks))
+                    sums.frames += 1
+                child.wait()
+                errors.seek(0)
+                err = errors.read()[-4000:].decode(errors="replace")
+            finally:
+                timer.cancel()
+                children.discard(child)
+        if child.returncode:
+            if child.returncode < 0 and not software.is_set():
+                software.set()
+                log.warning("  a calibration window hung; decoding in software from now on")
+            raise CommandError(argv, child.returncode, err)
+        if source is not None and not texture.aligned(*lows):
+            log.debug("calibration window at frame %d left out: its frames do not line "
+                      "up with the encode's", window.start)
+            return window, None
+        return window, sums
+
+    out: dict[int, texture.Sums] = {}
+    kept: list[Window] = []
+    done = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, processes)) as pool:
+        futures = [pool.submit(one, window) for window in windows]
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                try:
+                    window, sums = future.result()
+                except CommandError as exc:
+                    log.debug("a calibration window failed: %s", exc.stderr.strip()[-200:])
+                    continue
+                done += 1
+                if sums is not None:
+                    out.setdefault(window.scene, texture.Sums.empty()).add(sums)
+                    kept.append(window)
+                if done % max(1, len(windows) // 10) == 0:
+                    log.info("  grain calibration: %d%%", round(100 * done / len(windows)))
+        except BaseException:
+            children.stop(pool)
+            raise
+    if source is not None and len(kept) < done:
+        log.info("  grain texture: %d of %d windows left out, their frames one off the "
+                 "encode's", done - len(kept), done)
+    return out, sorted(kept, key=lambda w: w.start)
 
 
 # --- factors --------------------------------------------------------------------
@@ -446,6 +671,14 @@ def apply(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[int],
 
     Raises essential.Mismatch when the stream's frames are not the table's.
     """
+    if cfg.grain.texture == "lag1":
+        return apply_lag1(read, base, table, scene_starts, chain, cfg, work, prefilter)
+    return apply_estimate(read, base, table, scene_starts, chain, cfg, work, prefilter)
+
+
+def apply_estimate(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[int],
+                   chain: Toolchain, cfg: Config, work: Path, prefilter: str) -> Result:
+    """`apply` with the estimate's own texture, calibrated on the 3x3 median."""
     entries = essential.load(table)
     stream = read_stream(chain, base)
     if len(entries) != len(stream.stamps):
@@ -486,4 +719,145 @@ def apply(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[int],
     grain.apply_table(base, final, chain, grainy)
     first.unlink(missing_ok=True)
     log.info("  grain calibrated scene by scene: %s", calibration.describe())
+    return Result(True, grainy, final)
+
+
+def _check(entries: Sequence[grain.Entry]) -> None:
+    """Every distinct entry within AV1's limits (grain.check_entry), or ValueError."""
+    for body in {entry.body for entry in entries if entry.apply}:
+        grain.check_entry(grain.Entry(True, 0, body))
+
+
+def _toward(own: float | None, film: float | None, frames: int, prior: int) -> float | None:
+    """A scene's measure pulled towards the film's the fewer frames it rests on."""
+    if own is None:
+        return film
+    if film is None:
+        return own
+    weight = frames / (frames + prior)
+    return weight * own + (1 - weight) * film
+
+
+def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[int],
+               chain: Toolchain, cfg: Config, work: Path, prefilter: str) -> Result:
+    """`apply` with lag-1 texture (texture.py): the source's grain measured in
+    flat areas of each scene for its texture, the table made lag 1 with chosen
+    seeds, then its strength matched to the source's in the same areas."""
+    entries = essential.load(table)
+    stream = read_stream(chain, base)
+    if len(entries) != len(stream.stamps):
+        raise essential.Mismatch(f"the grain estimate has {len(entries)} frames, the encode "
+                                 f"{len(stream.stamps)}")
+    starts = sorted({s for s in scene_starts if 0 <= s < len(entries)} | {0})
+    windows = plan_windows(starts, stream.keyframes, len(entries), budget(read, cfg),
+                           cfg.grain.calibration_window)
+    log.info("  grain texture: %d windows of up to %d frames in %d of %d scenes",
+             len(windows), cfg.grain.calibration_window,
+             len({w.scene for w in windows}), len(starts))
+    size = (read.width, read.height)
+    processes = os.cpu_count() or 2
+    prior = 2 * cfg.grain.calibration_window
+    lost, kept = measure_flat(chain, windows, stream, base, size, source=read.path,
+                              prefilter=prefilter, processes=processes)
+    film_lost = texture.Sums.empty()
+    for sums in lost.values():
+        film_lost.add(sums)
+    film_corr = [film_lost.correlation(p) for p in range(3)]
+    film_rms = [film_lost.rms(p) for p in range(3)]
+    if film_corr[0] is None:
+        log.warning("  grain texture: no flat areas to measure in; the estimate's own "
+                    "texture instead")
+        return apply_estimate(read, base, table, scene_starts, chain, cfg, work, prefilter)
+    film_texture: dict[str, object] = {
+        "luma": film_corr[0], "cb": film_corr[1], "cr": film_corr[2],
+        "drawn": [min(max(c or 0.0, 0.0), texture.SOFTEST) for c in film_corr],
+        "lost_rms": film_rms}
+    if cfg.grain.mode == "auto" and (film_rms[0] or 0.0) < texture.NEGLIGIBLE_RMS:
+        grain.keep_calibration(work, (None, None, None), False, (0.0, 0.0, 0.0),
+                               texture=film_texture)
+        log.info("  grain texture: the encode lost %.2f of grain (rms, 10-bit), below "
+                 "%.1f: no grain", film_rms[0] or 0.0, texture.NEGLIGIBLE_RMS)
+        return Result(False, None, None)
+    # A chroma plane whose lost grain is negligible (a black-and-white film's) gets none.
+    chroma = tuple((film_rms[p] or 0.0) >= texture.NEGLIGIBLE_RMS for p in (1, 2))
+
+    @functools.cache
+    def corr_of(scene: int) -> tuple[float, float, float]:
+        own = lost.get(scene)
+        values = [_toward(own.correlation(p) if own else None, film_corr[p],
+                          own.frames if own else 0, prior) for p in range(3)]
+        return tuple(0.0 if v is None else v for v in values)  # type: ignore[return-value]
+
+    @functools.cache
+    def strength_of(scene: int) -> tuple[float, float, float]:
+        # The estimate's scaling, kept as strong as its own filter drew it.
+        end = starts[scene + 1] if scene + 1 < len(starts) else len(entries)
+        middle = entries[(starts[scene] + end - 1) // 2]
+        if not middle.apply:
+            return (1.0, 1.0, 1.0)
+        corr = corr_of(scene)
+        return tuple(texture.gain_ratio(middle, name, corr[p])  # type: ignore[return-value]
+                     for p, name in enumerate(("cY", "cCb", "cCr")))
+
+    pools = texture.seed_pools()
+    seeds: list[int] = []
+    for scene, start in enumerate(starts):
+        end = starts[scene + 1] if scene + 1 < len(starts) else len(entries)
+        pool = pools[texture.level(corr_of(scene)[0])]
+        seeds += texture.scene_seeds(pool, start, end - start, seeds[-1] if seeds else None)
+    shaped = []
+    for frame, entry in enumerate(entries):
+        scene = scene_of(starts, frame)
+        shaped.append(texture.textured(entry, *corr_of(scene), seeds[frame],
+                                       strength=strength_of(scene),
+                                       chroma=chroma))  # type: ignore[arg-type]
+    _check(shaped)
+    first = work / "grain_uncalibrated.tbl"
+    first.write_text(grain.retime(shaped, stream.stamps, exact_seeds=True), encoding="utf-8")
+    grainy = work / "grainy.mkv"
+    grain.apply_table(base, first, chain, grainy)
+    if not cfg.grain.calibrate:
+        return Result(True, grainy, first)
+
+    added, _ = measure_flat(chain, kept, stream, base, size, grainy=grainy,
+                            processes=processes)
+    if kept and not added:
+        raise CommandError([str(grainy)], 1, "no calibration window of the encode with "
+                           "grain could be decoded")
+    for scene, sums in added.items():
+        mine = lost.get(scene)
+        if mine is not None:
+            mine.added, mine.added_count = sums.added, sums.added_count
+    film_added = texture.Sums.empty()
+    for sums in added.values():
+        film_added.add(sums)
+    film_lost.added, film_lost.added_count = film_added.added, film_added.added_count
+    measured = tuple(film_lost.factor(p) for p in range(3))
+    film = tuple(1.0 if f is None else f for f in measured)
+    scenes = {}
+    for scene, sums in lost.items():
+        own = [sums.factor(p) for p in range(3)]
+        scenes[scene] = tuple(shrink(own[p], film[p], sums.frames, prior) for p in range(3))
+    calibration = Calibration(True, film, scenes, measured)  # type: ignore[arg-type]
+    final_entries = []
+    saturated = 0
+    for frame, entry in enumerate(shaped):
+        out, over = texture.scaled(entry, *calibration.for_scene(scene_of(starts, frame)))
+        final_entries.append(out)
+        saturated += over
+    _check(final_entries)
+    grain.keep_calibration(work, measured, True, film,
+                           {starts[s]: f for s, f in scenes.items() if 0 <= s < len(starts)},
+                           saturated, texture=film_texture)
+    report(film[0], saturated, len(entries))
+    final = work / "grain.tbl"
+    final.write_text(grain.retime(final_entries, stream.stamps, exact_seeds=True),
+                     encoding="utf-8")
+    grain.apply_table(base, final, chain, grainy)
+    first.unlink(missing_ok=True)
+    log.info("  grain texture: neighbour correlation %s%s; strength calibrated scene by "
+             "scene: %s", "/".join("-" if c is None else f"{c:.2f}" for c in film_corr),
+             "" if all(chroma) else " (no {} grain: the source's is negligible)".format(
+                 " or ".join(n for n, on in zip(("Cb", "Cr"), chroma, strict=True) if not on)),
+             calibration.describe())
     return Result(True, grainy, final)

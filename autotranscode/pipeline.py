@@ -473,6 +473,10 @@ def film_grain(read: MediaInfo, base: Path, scene_starts: Sequence[int] | None,
         starts = scenegrain.read_stream(chain, base).keyframes
         log.info("  no scene list; the encode's keyframes stand in for its scenes")
     prefilter = encode.deinterlace_filter(read, cfg)
+    if cfg.grain.texture == "lag1":
+        # Lag-1 texture compares the source's pixels with the encode's, so the
+        # source needs any tonemap the encode had too.
+        prefilter = ",".join(f for f in (prefilter, encode.dovi_tonemap_filter(read, cfg)) if f)
     try:
         frames = essential.frames_table(read, chain, cfg, work, starts)
         result = scenegrain.apply(read, base, frames, starts, chain, cfg, work, prefilter)
@@ -490,10 +494,11 @@ def grain_method(cfg: Config, chain: Toolchain) -> str:
     """What makes a film's grain with these settings, as kept in the film (cuts.py),
     or "" for a method `regrain` does not make: SvtFgEssential, by the commit of
     Essential it was built from. A new pin makes a new method, and regrain then
-    does every film again."""
+    does every film again. Lag-1 texture (texture.py) is a method of its own."""
     if cfg.grain.mode == "never" or cfg.grain.estimator != "svtfg":
         return ""
-    return f"svtfg {chain.svtfg_commit[:12] or 'unknown'}"
+    method = f"svtfg {chain.svtfg_commit[:12] or 'unknown'}"
+    return f"{method} lag1" if cfg.grain.texture == "lag1" else method
 
 
 def film_notes(info: MediaInfo, read: MediaInfo, argv: Sequence[str], cfg: Config,

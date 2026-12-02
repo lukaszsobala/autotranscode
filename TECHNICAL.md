@@ -46,11 +46,30 @@ source's, plane by plane, and the table rescaled to match — in seconds, since 
 the stream headers are rewritten. SVT's colour grain came out twice as strong as the
 source's and showed as speckle until this step existed.
 
-The picture is **not** denoised before encoding. That was meant to save the bits the
-encoder would spend on grain, but SVT-AV1 spends none on it anyway: the denoised
-encode was 101% the size of the plain one, and the denoiser's temporal smoothing
-cost detail the encoder would have kept. `grain.denoise_before_encode` turns it back
-on.
+The picture is **not** denoised before encoding by default. Denoising first saves
+the bits the encoder would spend on grain, and costs detail the encoder would have
+kept: how much of each depends on the source. Measured on excerpts, each encoded
+both ways with the production settings (sizes are the video stream; low-pass PSNR
+is verify's, luma blurred at σ 2 against the source; the denoiser is what the grain
+probe chose):
+
+| excerpt | denoiser (hqdn3d) | denoised size, % of plain | low-pass PSNR, plain → denoised |
+|---|---|---|---|
+| Night of the Living Dead, 1080p Blu-ray | 0.9:0.7:4:4 | 76% | 52.7 → 50.9 dB |
+| Charade, 4K disc | 1.4:1.0:6:6 | 75% | 49.6 → 47.0 dB |
+| John F. Kennedy at Rice, 720p ProRes | 0.9:0.7:4:4 | 87% | 49.7 → 49.2 dB |
+| a 4096x3072 film scan | 0.9:0.7:4:4 | 92% | |
+| a 2048x1536 film scan | 1.4:1.0:6:6 | 95% | |
+| Apollo 11, 720p MPEG-2 | 0.9:0.7:4:4 | 97% | 45.7 → 45.9 dB |
+| a 4K HDR film (the first test) | | 101% | −1.3 dB |
+
+So it trades detail for size, and the excerpts that shrank most lost the most: a
+quarter smaller for 1.9 and 2.6 dB of low-pass PSNR. On the 4K HDR film SVT-AV1
+had already discarded the grain at every CRF from 22 to 32, and denoising saved
+nothing. `grain.denoise_before_encode` turns it on, for a smaller file at some
+cost in detail. (Charade's 4K excerpt is 5% smaller encoded plainly and 29%
+denoised: a source that a plain encode cannot shrink enough may pass the size
+checks only this way.)
 
 Two constraints shaped the implementation:
 
@@ -65,7 +84,10 @@ Two constraints shaped the implementation:
 ### The whole-film estimate
 
 With the default estimator, `grain.estimator = "svtfg"`, grain is made after the
-encode, on the finished AV1 stream, in five steps (`pipeline.film_grain`):
+encode, on the finished AV1 stream, in five steps (`pipeline.film_grain`). Steps
+3 to 5 are as written here with `grain.texture = "estimate"`; the default lag-1
+texture redraws the grain and measures its strength differently (see
+[Grain texture](#grain-texture)).
 
 1. **Scene starts.** Av1an's scene list from the encode. SvtFgEssential starts
    its analysis afresh at each scene start, and calibration goes scene by
@@ -203,7 +225,10 @@ video track that starts after its audio. Runs are about ten frames long (the
 parameters change every 11 frames), which keeps grav1synth's search, linear
 for every frame, from growing with the square of the film's length. A run keeps
 its first frame's seed; grav1synth moves the seed on at every frame anyway. On
-Film A the per-frame table was 63 MB; retimed, 14,348 segments in 6 MB.
+Film A the per-frame table was 63 MB; retimed, 14,348 segments in 6 MB. Lag-1
+texture chooses every frame's seed, so its table keeps a segment per frame
+(`retime(..., exact_seeds=True)`), and the patched grav1synth reads it without
+searching from the start each time (see [Why grav1synth is patched](#why-grav1synth-is-patched)).
 
 **Calibration's windows.** One factor per film left scenes far apart: in the ten
 windows above, SvtFgEssential's luma wanted anything from x0.59 to x1.5, hence a
@@ -216,6 +241,179 @@ since an intra frame keeps more texture than its neighbours.
 `grain.calibration_frames` is 4,000 at 1080p, fewer in proportion above. A
 scene's factor is pulled towards the film's, in the log domain, by as many
 frames' worth as two windows; a scene without a window takes the film's.
+
+A short excerpt can have too few keyframes to fill that: Apollo 11's 87 seconds
+had 9, so it was calibrated on 36 frames, and its grain came out 38% strong over
+the whole excerpt (JFK's, on 28 frames, 17% weak). When the keyframes cannot fill
+the budget, each keyframe's window runs to the next keyframe instead, measuring
+every k-th frame with k set to fill it, so each stretch is decoded once. A film
+has thousands of keyframes against a budget of about a thousand windows, and
+keeps the short ones.
+
+### Grain texture
+
+With `grain.texture = "lag1"`, the default, SvtFgEssential's table keeps its
+scaling curves -- how strong the grain is at each brightness -- and everything
+else about the grain is chosen afresh: its texture, its seeds and its strength
+(`scenegrain.apply_lag1`, `texture.py`).
+
+**What was wrong.** SvtFgEssential fits AR coefficients of lag 3: each grain
+pixel is a weighted sum of 24 neighbours above and to its left, plus noise. On
+fine grain they come out large and of alternating sign. On a minute of Charade
+(1963, a 4K disc) a typical frame's luma coefficients summed to 5.5 in absolute
+value, the left neighbour weighted 1.02 and the one above 0.83, the one between
+them -0.80. The filter's frequency response nearly vanished at a horizontal
+wavelength of 5.8 pixels, so it amplified that one frequency about sixty-fold:
+the grain was a woven swirl. On the Night of the Living Dead Blu-ray the sum was
+2.6, milder but the same kind.
+
+The grain it was fitted to is simpler. In flat areas of both films, the source's
+grain (the source minus the encode with its grain off) correlates about 0.5 with
+the next pixel and almost not at all with the one after:
+
+| | next pixel | two pixels | three |
+|---|---|---|---|
+| Charade, the source's grain | 0.57 | 0.03 | -0.06 |
+| Charade, SvtFgEssential's grain | 0.59 | 0.04 | -0.15 |
+| NOTLD Blu-ray, the source's grain | 0.48 | 0.04 | -0.12 |
+
+That is noise softened by about a 2x2 blur. An AR filter can only match it by
+matching the near correlations exactly and ringing beyond them, and the
+estimate does exactly that.
+
+**Why ringing shows.** AV1 does not draw grain pixel by pixel. For each frame it
+fills one 82x73 template from its seed and the AR filter, and cuts every 32x32
+block of the picture from it, at offsets of 0 to 30 pixels in steps of two,
+blending two pixels at each seam. Every block is a window on the same 64x64
+patch of template, so whatever shape the filter draws there repeats across the
+frame. Measured as the strongest autocorrelation more than 6 pixels away, the
+source's grain scored 0.024; SvtFgEssential's table drew 0.055 to 0.126,
+depending on the seed, on the same flat grey.
+
+The seed decides the template and the offsets, and SvtFgEssential's `--seed -1`
+picks seeds "to reduce visible repeating grain patterns". They never reach the
+film: grav1synth adds 10956 to a segment's seed for every frame it writes it to.
+
+**What was tried.** Each option was drawn by dav1d on flat grey, and by the
+exact generator in `av1grain.py`, which matches dav1d's output at correlation
+0.999 (the rest is rounding in the scaling):
+
+- lag 3 fitted over 8 pixels instead of 3, with the filter kept away from
+  resonance: no swirl, the right grain size, but small arcs ("v" shapes) where
+  strong template values spread through the filter's one-sided tails;
+- the same with the tails penalised, and lag 2: fewer arcs, still visible;
+- lag 1: the most random-looking, a little crisper than the source's grain;
+- no correlation at all: pixel noise, far too fine.
+
+A causal AR filter spreads each value down and to the right only, and the longer
+those tails, the more a strong value draws a shape that the template then
+repeats. Lag 1 has the shortest. So the texture is lag 1, in the shape
+`texture.balanced` gives: left and up weighted alike, the upper-left neighbour
+negative so that both diagonals correlate alike (a plain left-and-up filter
+leans along one diagonal, 0.20 against 0.11). Its strength follows the source's
+measured neighbour correlation, up to `texture.SOFTEST`, 0.45: softer than that,
+the tails grow long enough for the template to show again (at 0.59 blotches
+repeat plainly). Film grain of 0.5 is drawn a little crisper than it is.
+
+**Seeds.** Even lag-1 grain repeats with a bad seed: one strong clump in the
+template becomes a grid of arrowheads, a ring becomes a field of rings. AV1 has
+65,536 seeds, and for each of ten softness levels `scripts/grain_seeds.py` scores
+them all: first by the template's strongest band-pass response at three sizes
+(about 2, 4 and 8 pixels), as z-scores against every seed, the worst size
+counting; then the best 2,048 by the far-off autocorrelation of a 512x512 frame
+of their noise. The best 256 of each level (the top 0.4%) are
+`grain_seeds.json`. A
+pixel-level score (the strongest 3x3 clump) let rings through, and keeping 256
+of 3,000 let rows of dashes through: the bottom of that pool was merely average.
+Ten levels are plenty: a seed's score barely moves with the softness (rank
+correlation 0.99 between levels half a step apart, the furthest a scene is from
+its own).
+
+Each scene draws its level's pool in its own shuffled order, reshuffled at every
+pass, so consecutive scenes do not replay one sequence and a shot longer than the
+pool (256 frames, 11 s at 24 fps) does not loop. A pool of 1,024 was tried for
+variety, but its bottom showed: on Night of the Living Dead the frame that drew
+rank 1,001 had rows of diagonal strokes, rank 148 none. The order is keyed by the scene's
+first frame, so a resumed run or `regrain` draws the same, and no frame repeats
+the seed before it. The table has a segment per frame, each seed less
+grav1synth's 10956, so the stream carries exactly those seeds.
+
+The pool still draws chance shapes. In a 240-pixel crop of Charade, frame 1300's
+seed (rank 32) shows faint diagonal lines that the pool's best does not, yet it
+scores average or better on every measure tried since: how much the noise leans
+one way at 2 to 16 pixels, how much local stroke directions agree, and repetition
+in each 240-pixel tile of a whole 4K frame (not just the 512x512 corner the
+scoring uses). With nothing that picks such a seed out, the pool cannot avoid
+it; a new seed every frame keeps any one shape to a single frame.
+
+Chroma gets lag 1 too, from its own measured correlation, drawn independently of
+luma (the estimate's coupling term was fitted to its lag-3 luma). Its seeds
+follow from luma's, unscored.
+
+**Strength.** Calibration used to match what a 3x3 median removes, which works
+when the synthetic grain has the source's texture. Lag 1 does not: of the same
+total grain, the median removes 38% of NOTLD's own, 28% of SvtFgEssential's and
+63% of lag 1's. So strength is now matched on total grain, in flat areas: in
+each window the flattest quarter of 32x32 blocks (by the spread of the encode
+without grain), kept from near black and white where grain clips. What the
+encode lost there (source minus encode without grain) is matched by what the
+synthetic grain adds (with minus without). Against that ground truth, the factor
+each whole-frame filter asked for:
+
+| | flat areas | 3x3 median | minus a Gaussian blur, σ 1 | σ 2 | σ 3 |
+|---|---|---|---|---|---|
+| NOTLD, SvtFgEssential's grain | 0.96 | 0.96 | 0.90 | 0.82 | 0.78 |
+| NOTLD, lag 1 | 0.94 | 0.63 | 0.68 | 0.74 | 0.74 |
+| Charade, SvtFgEssential's grain | 1.10 | 0.96 | 0.96 | 0.98 | 1.01 |
+| Charade, lag 1 | 1.15 | 0.65 | 0.76 | 0.93 | 0.99 |
+
+No whole-frame filter gets lag 1 right, so calibration reads pixels: each window
+is decoded as two pictures side by side, raw, into numpy. The first pass (source
+and encode without grain) gives the texture and the strength wanted; the table
+is then made lag 1 and written; the second pass (without and with grain) gives
+the strength added. A factor above what AV1's 8-bit scaling points can hold
+lowers `scaling_shift` instead, each step doubling what a point means. The
+measured and drawn correlations go into the film's notes with the factors.
+
+Over the README's four public-domain excerpts, measured on every 48th frame of
+the finished files, the grain put back in flat areas was 101% (Night of the
+Living Dead), 94% (Apollo 11), 96% (JFK) and 105% (Charade) of the grain lost.
+Calibration scales the estimate's brightness curve but never reshapes it, and on
+Charade it shows: about right in dark areas (106%), up to a third strong in
+mid-grey ones (119-135%).
+
+**What it guards against.**
+
+- *Grain or none.* The old detector was the luma factor (none below x0.15 of the
+  estimate), but a factor now also carries the change of filter. Instead a film
+  gets no grain, in `"auto"`, when the grain its encode lost in flat areas is
+  below 1.5 (rms, 10-bit): about where x0.15 of SvtFgEssential's estimates fell
+  on the films measured. A chroma plane below that gets none either, so a
+  black-and-white film's chroma noise is not put back as coloured speckle.
+- *Strength before calibration.* The estimate's scaling was set for its own
+  filter, which amplifies noise more than lag 1 does (Charade's about twice
+  in amplitude), so each scene's scaling is first multiplied by the ratio of the
+  two filters' gains. The uncalibrated table is then about as strong as the
+  estimate's (and stays so with `grain.calibrate` off), and a calibration factor
+  far from 1 still means the estimate was off, as before.
+- *Picture taken for grain.* A block counts as flat when, with a plane taken out,
+  the grain-free encode's spread in it is in the frame's flattest quarter and at
+  most 24 (10-bit rms; the quarter cut at 11.5 and 13 on the two films, the median
+  block about 16), so a frame of foliage measures nothing. A scene with fewer than
+  16 flat blocks takes the film's measure; a film with none takes the estimate's
+  own texture (`apply_estimate`).
+- *Frames out of step.* If the source's frames are one off the encode's (a
+  stream-copied excerpt that starts with frames ffmpeg drops), the difference is
+  motion: on Charade a frame's offset turned 9.9 of grain into 16.7. Each window's
+  source frames, low-passed to 4x4 means, must match the encode's frames at their
+  own place at least as well as the frames before or after; a window that does not
+  is left out of both passes. A still shot matches every offset alike, and there
+  an offset does no harm.
+- *Odd sizes.* Both pictures are cropped to even width and height before they are
+  put side by side, so the 4:2:0 planes split cleanly.
+
+`grain.texture = "estimate"` keeps SvtFgEssential's coefficients and seeds, and
+calibration on the 3x3 median, as before.
 
 ### Regrain
 
@@ -892,6 +1090,14 @@ It also marks every frame's grain `clip_to_restricted_range`, which tells the
 decoder to clamp the picture to 16-235 wherever it adds grain. Harmless on a
 limited-range film; on a full-range phone clip it crushed the shadows and clipped
 the highlights. The patch clips only when the stream is limited range.
+
+And it finds each frame's segment of the table by searching from the first, so
+a table with a segment per frame, which lag-1 texture writes to give every frame
+its chosen seed (see [Grain texture](#grain-texture)), cost time with the square
+of the film's length: 230 s for 160,000 frames, every time the table is applied.
+For a table whose segments are in time order and do not overlap -- at most one
+covers a frame -- the patch searches on from the last one found: 1.5 s, the video
+packets byte for byte the same. Any other table is searched as before.
 
 Upstream has merged the range fix (rust-av/grav1synth#47); the header fix (#44)
 is still open, and neither is released, so the patch stays whole.

@@ -53,7 +53,7 @@ stage = "av1an"
 # gives it a --version naming the patch: an unpatched 0.2.0 corrupts some sequence
 # headers (see TECHNICAL.md). Bump the part after "+" in the patch and here
 # together whenever the patch changes.
-version = "0.2.0+autotranscode.1"
+version = "0.2.0+autotranscode.2"
 accept = "exact"
 enforce = true
 stage = "grav1synth"

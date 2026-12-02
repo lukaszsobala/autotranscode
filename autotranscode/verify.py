@@ -36,6 +36,12 @@ Grain retention
         hqdn3d=8:6:12:12  92%  99%  97%   (says nothing was lost)
         median=radius=1   36%  43%  46%   (matches what the eye saw)
 
+    It counts the finest part of the grain most, so it reads true only for grain
+    with the source's texture. Lag-1 grain (texture.py) is finer than film grain
+    of the same strength: a median removes 63% of it against 38% of a film's, so
+    a film whose grain matches the source's strength in flat areas reads well
+    over 100% here. Calibration matches the strength itself.
+
 Snapshots
     The frames the metric likes least, tonemapped the same way for every file so
     they can be flipped between in an image viewer. A metric only earns trust by

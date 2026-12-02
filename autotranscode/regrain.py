@@ -201,6 +201,15 @@ def _without_scene_list(found: list[Track]) -> list[Track]:
             if not (track.kind == "attachment" and ("filename", cuts.ATTACHMENT) in track.tags)]
 
 
+def carried(found: list[Track]) -> list[Track]:
+    """The tracks to take apart and put back: all of them, but without the scene
+    list when it is the only one beside the video. A Matroska file of nothing but
+    an attachment, which take_apart's "rest" would then be, is one ffmpeg writes
+    and cannot read back; cuts.attach writes the scene list again anyway."""
+    plain = _without_scene_list(found)
+    return found if len(plain) > 1 else plain
+
+
 def _video_packets(chain: Toolchain, path: Path, index: int) -> tuple[int, str]:
     out = run([chain.ffprobe, "-v", "error", "-select_streams", str(index),
                "-show_entries", "packet=pts", "-of", "csv=p=0", str(path)]).stdout.split()
@@ -417,7 +426,7 @@ def regrain_one(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
         if cfg.staging.enabled:
             staged_source = pipeline.stage_source(info, cfg)
         read = replace(info, path=staged_source) if staged_source is not None else info
-        found = tracks(chain, output)
+        found = carried(tracks(chain, output))
         film = film_track(found)
         _, aspect = video_details(chain, output, film.index)
         video, rest = take_apart(chain, output, found, film, work)

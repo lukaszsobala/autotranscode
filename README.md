@@ -13,8 +13,8 @@ encode lost, and puts it back with AV1 grain synthesis.
 | 1080p web release | 1.2 GB | 0.7 GB | 40% |
 
 Whole files, audio and subtitles included; web releases are compressed hard
-already and save the least. On excerpts of such films, `verify` finds 97-99% of
-the source's fine texture in the encode as played.
+already and save the least. On the four public-domain excerpts below, the grain
+put back is 94-105% as strong as the grain the encode lost.
 It is a CPU encode at a slow preset: a 1080p film takes about 7 hours on an
 RK3588 board.
 
@@ -31,25 +31,28 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 ## Four public-domain examples
 
 Each image is one frame at 2x: the source, the AV1 encode decoded with its grain
-left out, and the encode as a player shows it. "Fine texture" is measured over the
-whole excerpt: how much of the source's pixel-level detail (what a 3x3 median
-filter removes) each version keeps.
+left out, and the encode as a player shows it. Both numbers cover the whole
+excerpt. "Fine texture without the grain" is how much of the source's
+pixel-level detail (what a 3x3 median filter removes) the encode keeps on its
+own. "Grain put back" compares, in the flattest parts of every frame, the grain
+the player adds with the grain the encode lost: 100% is the same strength.
 
 Film grain is drawn by the player. dav1d (mpv, VLC, desktop browsers) draws it;
 a hardware AV1 decoder may not, and then shows the flatter picture the grain
 was put back to hide.
 
 **Night of the Living Dead** (1968), two minutes of the 1080p Blu-ray (H.264,
-24 Mbps). 69% smaller with the default settings; fine texture 67% without the
-grain, 97% with it.
+24 Mbps). 69% smaller with the default settings; fine texture 68% without the
+grain; grain put back 101%.
 
 ![Night of the Living Dead: an eye and cheek in the source, the AV1 encode without grain, and as played](docs/grain-notld.png)
 
 *Without the grain the skin goes smooth. In this crop the grain put back is a
-little stronger than the source's (110%); over the excerpt it is 97%.*
+little stronger than what was lost (119%); over the excerpt it is 101%.*
 
 **Apollo 11** (NASA, 1969), 87 seconds of 16mm landing footage, a 720p MPEG-2
-transfer at 50 Mbps. 82% smaller; fine texture 81% without the grain, 96% with it.
+transfer at 50 Mbps. 82% smaller; fine texture 82% without the grain; grain put
+back 94%.
 
 ![Apollo 11: the lunar surface in the source, the AV1 encode without grain, and as played](docs/grain-apollo11.png)
 
@@ -57,9 +60,9 @@ transfer at 50 Mbps. 82% smaller; fine texture 81% without the grain, 96% with i
 grain brings back the fine speckle on the surface.*
 
 **John F. Kennedy at Rice University** (NASA, 1962), one minute of 16mm colour
-film, a 720p ProRes 422 transfer. Fine texture 84% without the grain, 101% with it.
-The AV1 file is 98% smaller, which says more about ProRes, an editing format, than
-about AV1.
+film, a 720p ProRes 422 transfer. Fine texture 83% without the grain; grain put
+back 96%. The AV1 file is 98% smaller, which says more about ProRes, an editing
+format, than about AV1.
 
 ![John F. Kennedy at Rice University: the source, the AV1 encode without grain, and as played](docs/grain-jfk.png)
 
@@ -69,8 +72,8 @@ about AV1.
 96 Mbps). With the default settings autotranscode leaves it alone: the encode was
 heading for 8% smaller, below the 10% a film must save. With
 `grain.denoise_before_encode` on, which smooths the grain away before encoding and
-leaves all of it to synthesis, it is 30% smaller; fine texture 84% without the
-grain, 102% with it.
+leaves all of it to synthesis, it is 30% smaller; fine texture 83% without the
+grain; grain put back 105%.
 
 ![Charade: a payphone dial in the source, the AV1 encode without grain, and as played](docs/grain-charade.png)
 
@@ -79,21 +82,54 @@ about the source's strength.*
 
 ### The grain on its own
 
-The same crops of Night of the Living Dead and Charade, with the picture taken out
-and the difference amplified 8x. Left, the source minus the encode without grain:
-mostly the grain the encoder smoothed away. Right, the encode as played minus the
-encode without grain: exactly what the player adds.
+The same four crops, brightness only, with the picture taken out and the
+difference amplified 8x. Left, the source minus the encode without grain: mostly
+the grain the encoder smoothed away. Right, the encode as played minus the encode
+without grain: exactly what the player adds.
 
 ![Night of the Living Dead: the grain the encode lost next to the synthetic grain, amplified](docs/grain-only-notld.png)
 
-*Night of the Living Dead: about as strong as what was lost (2.4 against 2.2, RMS
-in 8-bit levels), but coarser and clumpier than the film's own, which is finer and sharper.*
+*Night of the Living Dead: a little stronger than what was lost in this crop (2.2
+against 1.9, RMS in 8-bit levels), and finer than the film's own grain, which is
+softer and clumpier.*
+
+![Apollo 11: the grain the encode lost next to the synthetic grain, amplified](docs/grain-only-apollo11.png)
+
+*Apollo 11: weaker than what was lost in this crop (3.3 against 4.1; 94% over the
+excerpt). The left side is not all film grain: it also holds the MPEG-2
+transfer's own noise, sharper and more speckled.*
+
+![John F. Kennedy at Rice University: the grain the encode lost next to the synthetic grain, amplified](docs/grain-only-jfk.png)
+
+*JFK: weaker in this crop (1.6 against 2.1; 96% over the excerpt), and finer
+than the film's grain. The crop is face, hair and crowd rather than flat areas,
+so the left side holds some picture detail as well.*
 
 ![Charade: the grain the encode lost next to the synthetic grain, amplified](docs/grain-only-charade.png)
 
-*Charade: a similar size of grain. AV1 builds its grain from a small repeating
-pattern, which shows here as a faint swirl. The left side also holds some of the
-dial's edges, where the encode differs from the source in more than grain.*
+*Charade: about the same strength (2.6 against 2.5), finer again, and with faint
+diagonal lines (see below). The left side also holds some of the dial's edges,
+where the encode differs from the source in more than grain.*
+
+### What AV1 grain cannot do
+
+- **It repeats within a frame.** AV1 draws a frame's grain from one small random
+  pattern, 82 by 73 pixels, and fills the picture with 32-pixel pieces of it.
+  Shapes that happen to be in the pattern turn up all over the frame: the faint
+  lines in the Charade crop. Every frame gets a new pattern, so no such shape
+  lasts longer than one frame, and a paused frame shows them more than playback
+  does. autotranscode uses patterns chosen for showing the least of this, but
+  none is free of it.
+- **It cannot be as coarse as much film grain.** AV1 can draw coarser grain, but
+  only with longer filters, and the longer the filter, the plainer the repeats:
+  blotches, arcs, swirls. autotranscode stops before they show, so where a film's
+  grain is coarse, the grain put back is finer.
+- **Its strength is matched scene by scene, not by brightness.** AV1 lets grain
+  vary with brightness, and the estimate of the source's grain sets that curve;
+  calibration only scales it. In Charade the result is about right in dark areas
+  and up to a third too strong in mid-grey ones.
+- **The player has to draw it**, as above. A player that does not shows the
+  smoother encode.
 
 ## How it works
 
@@ -208,10 +244,12 @@ and `generic` elsewhere; `workstation` is for many fast cores.
 
 Nothing to set up. After the encode, SvtFgEssential estimates the grain of
 every frame of the source, several scenes at a time, one process per core.
-Calibration then measures the grain in the result against the source's, scene
-by scene, and scales each scene's grain to match: the estimate supplies the
-grain's texture, and the source decides how much of it goes back
-([TECHNICAL.md](TECHNICAL.md#the-whole-film-estimate) has the measurements). A
+autotranscode then measures, in the flattest parts of each scene, the grain the
+encode lost: how coarse it is and how strong. The grain put back is drawn as
+close to that coarseness as AV1 allows, and scaled scene by scene to that
+strength; the estimate supplies how the grain varies with brightness
+([TECHNICAL.md](TECHNICAL.md#grain-texture) explains the texture and its limits,
+[the whole-film estimate](TECHNICAL.md#the-whole-film-estimate) the measurements). A
 clean source ships without grain (`grain.mode = "auto"`); `"always"` keeps a
 little, `"never"` skips it.
 

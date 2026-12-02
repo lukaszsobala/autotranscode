@@ -9,7 +9,7 @@ description = "AV1 library transcoder built on Av1an, SVT-AV1, grav1synth and je
 readme = "README.md"
 requires-python = ">=3.11"          # tomllib
 license = "0BSD"
-dependencies = []                    # stdlib only; the heavy lifting is external binaries
+dependencies = ["numpy>=1.24"]       # grain texture (texture.py); the heavy lifting is external binaries
 
 [project.scripts]
 autotranscode = "autotranscode.cli:main"
@@ -22,7 +22,8 @@ version = { attr = "autotranscode.__version__" }
 
 [tool.setuptools.package-data]
 # The toolchain this version was tested with; see autotranscode/versions.py.
-autotranscode = ["toolchain.toml"]
+# grain_seeds.json: seeds scored against repeating grain (scripts/grain_seeds.py).
+autotranscode = ["toolchain.toml", "grain_seeds.json"]
 
 [tool.ruff]
 line-length = 100
