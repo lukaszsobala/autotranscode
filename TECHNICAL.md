@@ -827,7 +827,8 @@ only close to software's frames would be wrong where it matters.
 (`h264_rkmpp`, `hevc_rkmpp`), NVIDIA's (`-hwaccel cuda`), Vulkan video (Intel,
 where the driver offers it: "Vulkan on Intel", below), Intel's Quick Sync
 (`h264_qsv` and the rest), VA-API (AMD, and Intel after QSV) and VideoToolbox
-(macOS), each only if the build has it and its device opens. H.264,
+(macOS), each only if the build has it and its device opens. Vulkan's device opens
+without video decoding too, so for Vulkan the driver has to offer the codec. H.264,
 HEVC and AV1 are tried: their standards define the decoded picture exactly,
 where MPEG-2 and VC-1 allow decoders to differ. AV1 is decoded two ways, with
 its film grain and without it (the XPSNR and low-pass passes, and calibration's
@@ -847,9 +848,10 @@ hardware decode that seeks keeps the file's timestamps (`-copyts`), as the check
 does: counted from the seek instead, `hevc_qsv` and `h264_qsv` gave one frame
 too many at the start, which put the grain probe's windows a frame off
 software's. ffmpeg's own H.264 decoder goes to software by itself where
-`-hwaccel` cannot take a file (10-bit H.264 on Intel, with Vulkan or VA-API), so
-such a file passes the check and the log names a decoder it is not using; the
-frames are software's.
+`-hwaccel` cannot take a file (10-bit H.264 on Intel VA-API), so such a file
+passes the check and the log names a decoder it is not using; the frames are
+software's. Vulkan, which has QSV after it, has to show first that a frame of the
+film comes out on its device (`verify._decode_on_vulkan`).
 
 **A decode that fails later runs again in software.** The check covers three
 stretches, and a decoder can still fail past them: a seek it cannot take, a
@@ -969,12 +971,15 @@ frames back faster still. Mesa's Intel driver (ANV) offers video decoding only
 with `ANV_DEBUG=video-decode` in the environment; the README says how to set it,
 and autotranscode leaves that to the user. That the Vulkan device opens says
 nothing: without the variable it opens too, and ffmpeg then decodes H.264 and
-HEVC in software without failing, which would pass the per-film check and keep
-QSV from being tried. So the codecs are read from the device extensions ffmpeg
-turns on (`tools.vulkan_codecs`), one by one. `auto` uses Vulkan on Intel GPUs
-only, the only ones it was run on.
+HEVC in software without failing, which would pass the comparison with software
+and keep QSV from being tried. So the codecs are read from the device extensions
+ffmpeg turns on (`tools._vulkan_video`), one by one. The extensions are the
+driver's and say nothing of which Vulkan decoders ffmpeg was built with, and 10-bit
+H.264 has the same one as 8-bit. So a frame of each film is first asked
+for on the device, which fails where ffmpeg would fall back. `auto` uses Vulkan on
+Intel GPUs only, the only ones it was run on.
 
-On the same laptop (Linux 7.4.0-rc5, jellyfin-ffmpeg 8.1.3) every frame of four
+On a Core Ultra 7 258V (Linux 7.4.0-rc5, jellyfin-ffmpeg 8.1.3) every frame of four
 3-minute samples (1080p H.264, 4K 10-bit HEVC, and an AV1 encode of each without
 its grain) matched software's, with Mesa 26.0.8 and 26.2.4, and so did 40 decodes
 of each run eight at once. Interlaced H.264 was exact as well. Frames/s copied to
@@ -1015,8 +1020,9 @@ filter, Vulkan decodes and copies both files at 294 frames/s at 1080p and 81 at
 lower clock: 3.3-3.9 GHz with software decoding, 2.6-2.8 with hardware, more of
 it on the slow cores. Pinned to a fast core it ran at 1.7 GHz and 87 frames/s at
 1080p; two busy loops on other cores brought that to 2.6-2.9 GHz and 150. That
-points to the clock the laptop picks for a mostly idle CPU ("balanced" profile),
-not to the decoder. The earlier runs above had QSV level with software here.
+points to the clock this CPU runs at while mostly idle (power profile "balanced"),
+not to the decoder; other machines may do otherwise. The earlier runs above had QSV
+level with software here.
 
 Where AV1 decodes in software, dav1d is allowed eight frames in flight
 (`-max_frame_delay 8`): ffmpeg leaves it at 0, which libdav1d keeps low, and a

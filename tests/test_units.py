@@ -6198,15 +6198,34 @@ class TestHardwareDecode(unittest.TestCase):
                          ("vulkan",))
 
     def test_vulkan_only_for_the_codecs_the_driver_has(self):
-        # ffmpeg would decode HEVC in software here, and that would pass the check.
         chain = make_chain(decoders={"hevc_qsv"}, vulkan_codecs={"h264"},
                            hardware_decode=("vulkan", "qsv"))
         _, patch = self.sums()
-        with patch:
+        with patch, unittest.mock.patch.object(verify, "run") as ran:
             self.assertEqual(decode_with(chain, "h264", matching=False),
                              ["-xerror", "-hwaccel", "vulkan"])
+            self.assertEqual(ran.call_count, 1)
             self.assertEqual(decode_with(chain, "hevc", matching=False),
                              ["-xerror", "-c:v", "hevc_qsv"])
+            self.assertEqual(ran.call_count, 1, "only Vulkan is asked for a frame on its device")
+
+    def test_vulkan_falling_back_to_software_gives_way_to_qsv(self):
+        # The driver has the codec, but ffmpeg decodes this film in software: a build
+        # without the Vulkan decoder, or 10-bit H.264. Those frames would match.
+        chain = make_chain(decoders={"h264_qsv"}, vulkan_codecs={"h264"},
+                           hardware_decode=("vulkan", "qsv"))
+        calls, patch = self.sums()
+        failure = CommandError(["ffmpeg"], 218, "[h264 @ 0x5] Failed setup for format vulkan: "
+                               "hwaccel initialisation returned error.\n")
+        with patch, unittest.mock.patch.object(verify, "run", side_effect=failure) as ran, \
+                self.assertLogs(util.log, "INFO") as logged:
+            self.assertEqual(decode_with(chain, "h264", matching=False),
+                             ["-xerror", "-c:v", "h264_qsv"])
+        argv = ran.call_args.args[0]
+        self.assertEqual(argv[argv.index("-hwaccel_output_format") + 1], "vulkan")
+        self.assertEqual(argv[argv.index("-vf") + 1], "format=vulkan")
+        self.assertNotIn(["-xerror", "-hwaccel", "vulkan"], calls)
+        self.assertIn("with vulkan: failed: Failed setup for format vulkan", logged.output[0])
 
     def test_vulkan_codecs_are_read_from_what_ffmpeg_turns_on(self):
         device = "[Vulkan @ 0x5] Device 0 selected: {} (integrated) (0x64a0)\n"

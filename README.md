@@ -374,9 +374,10 @@ Mesa's Intel driver offers video decoding only when the environment has
 - **For one run:** `ANV_DEBUG=video-decode autotranscode run /media/films`
 - **For your shell:** add `export ANV_DEBUG=video-decode` to `~/.profile`
   (or `~/.bashrc`, `~/.zshrc`).
-- **For your whole login, with systemd:** put the line `ANV_DEBUG=video-decode`
-  in `~/.config/environment.d/anv-video-decode.conf`, then log out and in. Every
-  program you start gets it, video players and browsers too.
+- **For a desktop session started by systemd:** put the line
+  `ANV_DEBUG=video-decode` in `~/.config/environment.d/anv-video-decode.conf`,
+  then log out and in. Programs started from the desktop get it, video players and
+  browsers too. SSH logins do not: set it for your shell, as above.
 - **For a systemd service:** `Environment=ANV_DEBUG=video-decode` under
   `[Service]`. A cron job needs the line `ANV_DEBUG=video-decode` in the crontab.
 - **In Docker:** set `ANV_DEBUG=video-decode` in `.env`, and use
