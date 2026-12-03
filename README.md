@@ -8,7 +8,7 @@ recordings. One without grain is encoded the same way and gets none.
 
 - **Your originals stay.** `video.mkv` becomes `video.av1.mkv` beside it.
 - **You can stop at any time** and run the same command again to carry on.
-- **It is slow.** The encode runs on the CPU, for hours per film.
+- **It is slow.** The encode runs on the CPU, and takes hours per video.
 
 ## Install
 
@@ -53,7 +53,7 @@ own options.
 
 ## What to expect
 
-| Film | Source | AV1 | Smaller |
+| Video | Source | AV1 | Smaller |
 |---|---:|---:|---:|
 | 4K HDR, Blu-ray encode | 20.0 GB | 2.5 GB | 88% |
 | 1080p Blu-ray remux | 42.6 GB | 4.2 GB | 90% |
@@ -61,7 +61,8 @@ own options.
 | 1080p web release | 1.2 GB | 0.7 GB | 40% |
 
 These are whole files, audio and subtitles included. Web releases are compressed
-hard already and save the least. A 1080p film takes about 7 hours on an RK3588 board.
+hard already and save the least. A feature-length 1080p video takes about 7 hours on an
+RK3588 board.
 
 **Audio and subtitles** are kept. Efficient audio is copied, and TrueHD, DTS and PCM
 become Opus (`audio.mode`).
