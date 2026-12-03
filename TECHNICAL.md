@@ -1,8 +1,8 @@
 # How autotranscode works, and why
 
-The [README](README.md) covers installing and using autotranscode. This file
-explains the design: why the pipeline has this shape, and how its settings were
-arrived at. Read it before you change anything.
+The [README](README.md) covers installing and using autotranscode. This file has the
+details it leaves out, and explains the design: why the pipeline has this shape, and
+how its settings were arrived at. Read it before you change anything.
 
 ## Why film grain gets special treatment
 
@@ -406,7 +406,8 @@ the strength added. A factor above what AV1's 8-bit scaling points can hold
 lowers `scaling_shift` instead, each step doubling what a point means. The
 measured and drawn correlations go into the file's notes with the factors.
 
-Over the README's four public-domain excerpts, measured on every 48th frame of
+Over the four public-domain excerpts in
+[docs/grain-examples.md](docs/grain-examples.md), measured on every 48th frame of
 the finished files, the grain put back in flat areas was 102% (Night of the
 Living Dead), 94% (Apollo 11), 97% (JFK) and 105% (Charade) of the grain lost.
 Calibration scales the estimate's brightness curve but never reshapes it, and on
@@ -806,6 +807,25 @@ Both PSNRs are measured with synthesised film grain switched off in the decoder,
 so they score the encode underneath; random synthetic grain never matches the
 source pixel for pixel and would otherwise penalise the very fix for lost grain.
 
+### Checking quality
+
+`verify` reports low-pass PSNR, which leaves the grain out (watch its 5th
+percentile), how much of the source's grain the encode has (an encode with none still reads around 40%, so read it as
+"floor = none, ~100% = like the source"), and snapshots of the worst frames of
+both files.
+
+```bash
+autotranscode verify SOURCE ENCODED --snapshots ./snaps
+autotranscode sample /media/videos -n 3 --minutes 4    # reruns finish the same draw
+```
+
+`sample` draws `n` files per resolution band, skips openings and end credits,
+encodes a few minutes of each with the live config, and writes a `report.md`
+with bitrates, savings, scores and snapshots side by side.
+
+`estimate`'s ranking is good for ordering a library; its numbers are rough.
+Files it predicts will miss the minimum saving are skipped without encoding.
+
 ## Hardware: the encode in software, decoding where it is exact
 
 **The encoder is SVT-AV1, on the CPU.** The RK3588 this was built on has no AV1
@@ -968,9 +988,9 @@ H.264, which goes on to VA-API and so to software.
 
 **Vulkan on Intel** comes before QSV where the driver offers it, since it copies
 frames back faster still. Mesa's Intel driver (ANV) offers video decoding only
-with `ANV_DEBUG=video-decode` in the environment; the README says how to set it,
-and autotranscode leaves that to the user. That the Vulkan device opens says
-nothing: without the variable it opens too, and ffmpeg then decodes H.264 and
+with `ANV_DEBUG=video-decode` in the environment, which autotranscode leaves to the
+user (see [Turning on Vulkan on Intel](#turning-on-vulkan-on-intel)). That the Vulkan
+device opens says nothing: without the variable it opens too, and ffmpeg then decodes H.264 and
 HEVC in software without failing, which would pass the comparison with software
 and keep QSV from being tried. So the codecs are read from the device extensions
 ffmpeg turns on (`tools._vulkan_video`), one by one. The extensions are the
@@ -1034,6 +1054,33 @@ dav1d with grain on and off: on 48 frames at two points of a 4K 10-bit encode,
 and on all 120 frames of eight grainy clips from 626x352 to 3838x1600, 8- and
 10-bit, among them widths `av1_rkmpp` breaks. NVDEC, and VA-API on AMD, take
 the same per-file check; neither has been run here.
+
+### Turning on Vulkan on Intel
+
+autotranscode does not set `ANV_DEBUG=video-decode` for you. To set it:
+
+- **For one run:** `ANV_DEBUG=video-decode autotranscode run /media/videos`
+- **For your shell:** add `export ANV_DEBUG=video-decode` to `~/.profile`
+  (or `~/.bashrc`, `~/.zshrc`).
+- **For a desktop session started by systemd:** put the line
+  `ANV_DEBUG=video-decode` in `~/.config/environment.d/anv-video-decode.conf`,
+  then log out and in. Programs started from the desktop get it, video players and
+  browsers too. SSH logins do not: set it for your shell, as above.
+- **For a systemd service:** `Environment=ANV_DEBUG=video-decode` under
+  `[Service]`. A cron job needs the line `ANV_DEBUG=video-decode` in the crontab.
+- **In Docker:** set `ANV_DEBUG=video-decode` in `.env`, and use
+  `compose.vaapi.yaml`.
+
+If `ANV_DEBUG` is set to something already, add to it with a comma:
+`ANV_DEBUG=no-sparse,video-decode`.
+
+Check with `autotranscode doctor`: `vulkan` should list `av1, h264, hevc`, or
+those your GPU decodes, and `hw decode` should start with `vulkan`. If `vulkan`
+says `none`, the variable did not reach autotranscode, or the driver cannot
+decode video. To turn it off again, unset the variable.
+
+On other GPUs Vulkan is untested, and used only with
+`machine.hardware_decode = "vulkan"`.
 
 ### AV1 on the video engine
 
@@ -1188,6 +1235,36 @@ profile 5, but needs a Vulkan device the RK3588's Mali GPU does not provide.
 
 ## Toolchain choices
 
+### Installing the tools
+
+`scripts/bootstrap.sh` installs everything, or only the stages named
+(`./scripts/bootstrap.sh ffmpeg svtav1`):
+
+| | Debian / Ubuntu | macOS |
+|---|---|---|
+| jellyfin-ffmpeg 8 | Jellyfin's apt repository, or its portable build | its portable build |
+| SVT-AV1, VapourSynth, L-SMASH-Works | built from source into `~/.local` | SVT-AV1 and L-SMASH-Works built; VapourSynth from Homebrew |
+| Av1an, grav1synth (patched), av-scenechange | `cargo install` | Av1an from Homebrew; the others `cargo install` |
+| SvtFgEssential | built from SVT-AV1-Essential's source | the same |
+| mkvtoolnix, Python 3.11+ | apt | Homebrew |
+| numpy | `pip install -e .`, or a run installs it into the venv | the same |
+
+Every version comes from [autotranscode/toolchain.toml](autotranscode/toolchain.toml):
+one release, one tested toolchain. `run` refuses tools that differ from it
+(`[tools] versions = "warn"` runs anyway), and `autotranscode update` moves both
+forward together. Run again, the script skips whatever is already installed at
+those versions; `--force` installs it anyway. On macOS, Homebrew's ffmpeg puts its
+own SVT-AV1 on `PATH`; set `paths.svtav1encapp` to the pinned build.
+
+On another Linux distribution, install the build tools, mkvtoolnix and Python
+3.11+ yourself; the script's other stages use no package manager. The package
+has no Python dependencies; `python3 -m autotranscode` works from the repository
+root without installing it.
+
+Any ffmpeg 7.1 or newer can do the encodes. jellyfin-ffmpeg adds `tonemapx`
+(Dolby Vision profile 5 to SDR) and Rockchip's hardware decoders. Tools that
+are not on `PATH` go in `[paths]`.
+
 ### One version, one toolchain
 
 [autotranscode/toolchain.toml](autotranscode/toolchain.toml) names the version of
@@ -1238,6 +1315,12 @@ people. If a step fails once the tag is made, the same command again keeps the t
 and does the rest, with the same text on the page.
 
 ### How a queued update is installed
+
+`autotranscode update` queues a newer release, or installs it straight away when nothing
+is running; `--check` only says whether there is one (exit code 1 when there is). A
+checkout with changes of its own is left alone. jellyfin-ffmpeg and mkvmerge come from
+the system's package manager, not from `update`. In Docker, update the checkout and
+rebuild the image.
 
 `update` writes `update.queued` into the work directory and nothing else. `run`
 notes the videos that already had work under way when it began, which go first.
@@ -1354,9 +1437,19 @@ faster than it is.
 
 A C++ tool, usually mkvmerge, aborts with `_S_create_c_locale name not valid` when
 given a locale the machine has never generated. Every child process autotranscode
-starts is given a locale verified to exist, so transcodes are immune.
+starts is given a locale verified to exist, so transcodes are immune. Usually an SSH
+client has sent the names of locales the machine does not have; `doctor` lists them.
 
 ## Resuming, in detail
+
+| | |
+|---|---|
+| `Ctrl-C`, `kill <pid>`, a closed SSH session | Stop and checkpoint (exit code 130). Run the same command again to resume. |
+| `Ctrl-C` twice | Give up on a tool that is slow to stop. Finished chunks are still kept. |
+| `kill -STOP` / `-CONT` on Av1an's process group | Pause in place without losing anything (`ps -o pgid= -C av1an`). |
+| Power cut | As Ctrl-C, less the chunk in flight. |
+
+What a stop keeps, and what starts again:
 
 - **Within a file**: Av1an keeps completed chunks under `work_dir`, so an
   interrupted encode restarts from the chunk it was on.
@@ -1465,6 +1558,11 @@ rename, since the encode it was made from is deleted next, and the source too wi
 `output.replace_source`. The source then goes only if the output reads back within
 a second, or a thousandth, of its length.
 
+`clean` removes work directories, staged copies and half-written outputs that no run
+will use again. It keeps work that can be resumed, a stopped `regrain`'s included
+(`--all` removes it too), and never touches the video a run is working on. Work whose
+source's folder is missing or empty stays as well: the disk may not be mounted.
+
 A `state.json` that cannot be read is moved to `state.json.unreadable` before the
 next change is saved. It used to be overwritten, so a comma lost in a hand edit
 cost the record of every file.
@@ -1514,7 +1612,7 @@ which `library.extensions` leaves out.
 ## Dolby Vision
 
 A Dolby Vision title is an ordinary HEVC (or AV1) video plus an RPU carrying
-per-shot metadata. The RPU cannot come with us: Av1an's chunked pipeline does not
+per-shot metadata. The RPU cannot be kept: Av1an's chunked pipeline does not
 carry it through, and it would not survive the re-encode in any case. What matters
 is the base layer underneath, and for every profile but 5 that is a complete
 picture on its own. This is the same trade Jellyfin makes when it transcodes these

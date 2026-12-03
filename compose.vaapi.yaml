@@ -12,7 +12,7 @@
 services:
   autotranscode:
     environment:
-      # Vulkan video decoding on Intel; see "Vulkan on Intel" in the README.
+      # Vulkan video decoding on Intel; see TECHNICAL.md.
       ANV_DEBUG: ${ANV_DEBUG:-}
     devices:
       - /dev/dri

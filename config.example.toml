@@ -39,7 +39,7 @@ nice = 10
 # decodes in software; a name tries only that one.
 #
 # vulkan on Intel needs ANV_DEBUG=video-decode in the environment autotranscode is
-# started in; it cannot be set here. See "Vulkan on Intel" in the README.
+# started in; it cannot be set here. See "Turning on Vulkan on Intel" in TECHNICAL.md.
 hardware_decode = "auto"
 
 [paths]
