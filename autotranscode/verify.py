@@ -405,11 +405,12 @@ def _has_decoder(chain: Toolchain, method: str, video: _Video, grain: bool) -> b
     VideoToolbox are asked whatever the film, and the check answers.
 
     AV1 with its film grain drawn is left to dav1d on every machine. av1_rkmpp
-    drew it exactly over whole films, one decode at a time, yet with a
-    calibration window per core it gave some windows' frames less grain in 3
-    runs of 8 (TECHNICAL.md, "AV1 on the video engine"). The check, one decode at
-    a time, passes such a decoder, and calibration reads the missing grain as
-    grain too weak and scales it up: one 4K film came out at x2 instead of x0.7.
+    drew it exactly over whole films, one decode at a time, yet seven 4K 10-bit
+    decodes at once run it out of addresses, and it then gives wrong pictures
+    without an error (TECHNICAL.md, "AV1 on the video engine"). The check, one
+    decode at a time, passes such a decoder, and calibration, with a window per
+    core, read those pictures as grain too weak and scaled it up: one 4K film
+    came out at x2 instead of x0.7.
     """
     if video.codec == "av1" and grain:
         return False

@@ -2126,7 +2126,7 @@ class TestGrainRetention(unittest.TestCase):
         self.assertEqual(verify.ffmpeg_argv(make_chain()), ["ffmpeg"])
 
     def test_av1_stays_off_the_video_engine(self):
-        # With its grain av1_rkmpp dropped some under load; without, it cannot.
+        # Many at once, av1_rkmpp gives wrong pictures; and it always draws the grain.
         self.assertEqual(self.decoder("av1", grain=True), [])
         self.assertEqual(self.decoder("av1", grain=False), [])
 
@@ -5975,8 +5975,8 @@ class TestHardwareDecode(unittest.TestCase):
         self.assertEqual(calls[:2], [["-xerror", "-hwaccel", "cuda", *extra], extra])
 
     def test_av1_grain_is_drawn_by_dav1d_on_every_machine(self):
-        # av1_rkmpp passed the check and still dropped grain under load, so
-        # calibration scaled one film's grain to x2 instead of x0.7.
+        # av1_rkmpp passed the check and still gave wrong pictures with many
+        # decodes at once, so calibration scaled one film's grain to x2 instead of x0.7.
         for chain in (make_chain(hardware_decode=("cuda",)),
                       make_chain(rkmpp_decoders={"av1_rkmpp"}, hardware_decode=("rkmpp",)),
                       make_chain(decoders={"av1_qsv"}, hardware_decode=("qsv", "vaapi"))):

@@ -1030,7 +1030,8 @@ the same per-file check; neither has been run here.
 
 No hardware decoder draws AV1 film grain for autotranscode: wherever the grain
 is applied, dav1d decodes, on every machine. A hardware decoder may still decode
-AV1 with the grain left off, where it can (QSV, VA-API), after the same check.
+AV1 with the grain left off, where it can (Vulkan, QSV, VA-API), after the same
+check.
 `av1_rkmpp` cannot leave the grain off, so it is not used at all.
 
 It passed every check it was given. Decoding one stream at a time, its frames
@@ -1046,6 +1047,35 @@ film, denoised before the encode, calibrated at x2 or more and shipped grain at
 it. The per-file check decodes one stretch at a time and cannot see this, so
 the grain is drawn in software, whose decode is the same every time. dav1d at
 `-max_frame_delay 8` is fast enough that nothing waits on it.
+
+It was not the grain that went missing, but whole pictures. The video engine's
+AV1 decoder has 4 GiB of addresses, shared by every stream it decodes, and the
+kernel starts each buffer at a multiple of its size rounded up to a power of
+two. A 3840x2160 10-bit stream holds 20 frame buffers of 16.4 or 20 MiB, so each
+takes 32 MiB of addresses, and 6.4 streams fit. When a buffer does not, the
+kernel logs `dma_buf_map_attachment fd N failed(-12)` and drops the job, but
+tells MPP all went well, and MPP's RK3588 AV1 code hands out whatever the buffer
+held, unmarked. Later frames are predicted from it. A clip of 192 frames, every
+stream compared with dav1d:
+
+| streams at once | frames wrong in each | jobs dropped |
+|---|---|---|
+| 3840x2160, 1 and 6 | 0 | 0 |
+| 3840x2160, 7 | 136-156 | 114 |
+| 3840x2160, 8 | 162-170 | 246 |
+| 3840x1600 (96 frames), 10 | 0 | 0 |
+
+ffmpeg exited with 0 and printed nothing, `-xerror` or not. The last row uses
+more memory than the seven streams that failed, but its buffers fit in 16 MiB,
+so it is the addresses that run out.
+
+`hevc_rkmpp` has the same limit in an address space of its own. A 3840x2160
+10-bit stream takes about 330 MiB of it, so 12 fit: 11 at once were exact, and of
+13, nine lost frames, 82 to 179 of 192. MPP does mark those, and ffmpeg leaves
+them out, again without a word in eight of the nine. On the RK3588's eight cores
+autotranscode decodes at most eight at once, unless `grain.svtfg_jobs` is set
+higher, which leaves room for about four 4K streams of another program, such as
+Jellyfin.
 
 Before that, `av1_rkmpp` was used only with the grain on and only at frame sizes
 it decodes correctly. On jellyfin-ffmpeg 8.1.3-2, compared with dav1d frame by
