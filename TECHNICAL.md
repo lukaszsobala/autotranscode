@@ -1347,8 +1347,7 @@ bytes, so one cut short is made again, and every run compares its length with th
 source's (`encode.keep_source_timing`). One whose frames turn out not to be the
 source's, or that ffprobe cannot read, is not kept. While the source's frame times
 are being put into it, both the old and the new file's sizes are noted, so a stop
-between the two keeps it. One damaged further in, but of the right size and length,
-goes with `clean --all`.
+between the two keeps it. Damage inside the file is not looked for.
 
 Staging does not change the work directory, the output path or the ledger entry,
 so switching it on or off keeps half-finished work for as long as the file it was
