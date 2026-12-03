@@ -356,7 +356,7 @@ class Library:
         default_factory=lambda: [".mkv", ".mp4", ".m4v", ".avi", ".ts", ".mov", ".webm", ".wmv"]
     )
     skip_codecs: list[str] = field(default_factory=lambda: ["av1"])
-    min_duration_sec: float = 60.0
+    min_duration_sec: float = 0.0
     # Bits per pixel per second: bitrate / (width * height * fps). A source already
     # below this is close to what AV1 would spend anyway, so an encode would cost
     # hours to save little -- and `min_saving_percent` only notices that afterwards.

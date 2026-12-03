@@ -316,7 +316,7 @@ replace_source = false       # true deletes the original after a successful enco
 [library]
 extensions = [".mkv", ".mp4", ".m4v", ".avi", ".ts", ".mov", ".webm", ".wmv"]
 skip_codecs = ["av1"]        # do not re-encode what is already AV1
-min_duration_sec = 60.0      # ignore clips and samples
+min_duration_sec = 0.0       # above 0, skip anything shorter than this many seconds
 
 # Skip sources that are already efficient, measured in bits per pixel per second
 # (bitrate / (width * height * fps)). Re-encoding these costs hours and saves

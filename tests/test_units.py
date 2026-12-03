@@ -371,8 +371,10 @@ class TestSkipRules(unittest.TestCase):
             with self.assertRaisesRegex(pipeline.SkipFile, "pixel format"):
                 pipeline.check_skip(make_info(pix_fmt=bad), Path("/out/x.mkv"), self.cfg)
 
-    def test_skips_short_clips(self):
-        info = make_info(duration=12.0)
+    def test_skips_short_clips_only_where_asked_to(self):
+        info = make_info(duration=0.5)
+        pipeline.check_skip(info, Path("/out/x.mkv"), self.cfg)
+        self.cfg.library.min_duration_sec = 60.0
         with self.assertRaisesRegex(pipeline.SkipFile, "shorter than"):
             pipeline.check_skip(info, Path("/out/x.mkv"), self.cfg)
 
@@ -3987,6 +3989,7 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
         self.assertEqual(len(self._run_counting()), 4)
 
     def test_only_skips_for_what_the_file_is_carry_the_skip_settings(self):
+        self.cfg.library.min_duration_sec = 60.0
         key = pipeline.skip_key(self.cfg)
         out = self.root / "out.mkv"
         for info, settings in ((make_info(codec="av1"), key),
