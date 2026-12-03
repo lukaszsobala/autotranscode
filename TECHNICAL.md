@@ -1426,7 +1426,7 @@ part, 55 for a 58-minute episode. Anything else Av1an says, an error above all, 
 still shown.
 
 Without the bar, under Docker or systemd, the log said nothing between
-"encoding" and "done", which for a 4K video is days. So with no terminal a line
+"encoding" and "done", which for a 4K film is days. So with no terminal a line
 goes to the log once an hour: frames done, the speed, the time left, and the
 projected size when the early saving check has one. It reads Av1an's
 `done.json`, as that check does, so it moves a chunk at a time. The speed counts
@@ -1461,7 +1461,7 @@ What a stop keeps, and what starts again:
 - **The scene list** is kept beside the chunks, not inside Av1an's temp directory.
   Av1an resumes only once it has written its chunk list, which comes after scene
   detection (and, with `hybrid`, after its keyframe scan and split). Stopped before
-  that, it found no chunk list and detected the scenes again, hours for a 4K video,
+  that, it found no chunk list and detected the scenes again, hours for a 4K film,
   though its own `scenes.json` was still there. It is now passed `--scenes`, which
   it reads whenever the file exists. The file is named by a digest of the source's
   size and duration and the settings scene detection uses (chunk method,
