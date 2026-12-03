@@ -181,7 +181,8 @@ def by_estimate(sources: list[Path], ledger: Ledger, cfg: Config, chain: Toolcha
 
 
 def under_way(sources: list[Path], cfg: Config) -> set[Path]:
-    """The sources an earlier run left work for: finished chunks, or scenes found.
+    """The sources an earlier run left work for: chunks or all of it encoded, or
+    scenes found.
 
     Estimates and the order they give change with the settings, and an encoder
     upgrade changes them all; without this a restarted run would start on new films
@@ -192,7 +193,7 @@ def under_way(sources: list[Path], cfg: Config) -> set[Path]:
         work = cfg.work_dir / source_digest(source)
         if not work.is_dir():
             continue
-        if (resume.progress(work / "av1an")[0]
+        if (resume.finished(work) or resume.progress(work / "av1an")[0]
                 or next(work.glob("scenes-*.json"), None)
                 or next(work.glob("scenes-*.parts/*.json"), None)):
             found.add(source)
@@ -851,6 +852,26 @@ def _keyframes_file(read: MediaInfo, chain: Toolchain, cfg: Config, work: Path) 
     return keyframes
 
 
+def _encode(argv: list[str], read: MediaInfo, work: Path, chain: Toolchain, cfg: Config,
+            scene_list: Path, *, dry_run: bool) -> str | None:
+    """Find the scenes and run Av1an, from its finished chunks if it has any. The
+    reason it was stopped early, if it was (watch.SavingWatch)."""
+    if not dry_run:
+        (work / resume.ENCODED).unlink(missing_ok=True)
+        scenes.detect(read, chain, cfg, work, scene_list)
+    saving = (watch.SavingWatch(read, cfg, chain, work / "av1an", scene_list)
+              if cfg.output.check_saving_after_percent > 0 and not dry_run else None)
+    hourly = (watch.ProgressLog(work / "av1an", scene_list, saving)
+              if not dry_run and watch.ProgressLog.wanted(sys.stderr) else None)
+    try:
+        return encode.run_encode(argv, cfg, chain, dry_run=dry_run,
+                                 check=watch.checks(hourly, saving),
+                                 keyframes=_keyframes_file(read, chain, cfg, work))
+    finally:
+        if saving is not None:
+            saving.close()
+
+
 def _transcode(
     source: Path,
     info: MediaInfo,
@@ -897,8 +918,7 @@ def _transcode(
     # never has. Only there: the ledger's settings key comes from `cfg`.
     grain_cfg = replace(cfg, grain=replace(cfg.grain, mode="always")) if denoise else cfg
 
-    encoded = work / "encoded.mkv"
-    encoded.unlink(missing_ok=True)
+    encoded = work / resume.ENCODED
     scene_list = scenes.path(read, chain, cfg, work)
     argv = encode.build_command(read, encoded, chain, cfg, work / "av1an", denoise, scene_list)
     if not dry_run:
@@ -908,20 +928,9 @@ def _transcode(
         if postponed:
             raise Postponed(postponed)
     scenes.prepare(read, chain, cfg, work)
-    if not dry_run:
-        scenes.detect(read, chain, cfg, work, scene_list)
-    saving = (watch.SavingWatch(read, cfg, chain, work / "av1an", scene_list)
-              if cfg.output.check_saving_after_percent > 0 and not dry_run else None)
-    hourly = (watch.ProgressLog(work / "av1an", scene_list, saving)
-              if not dry_run and watch.ProgressLog.wanted(sys.stderr) else None)
-    try:
-        stopped = encode.run_encode(argv, cfg, chain, dry_run=dry_run,
-                                    check=watch.checks(hourly, saving),
-                                    keyframes=_keyframes_file(read, chain, cfg, work))
-    finally:
-        if saving is not None:
-            saving.close()
-    if stopped:
+    if not dry_run and resume.finished(work):
+        log.info("  encode kept from an earlier run")
+    elif stopped := _encode(argv, read, work, chain, cfg, scene_list, dry_run=dry_run):
         _cleanup(work, cfg, table)
         raise NoSaving(stopped, settings_key(cfg, chain))
 
@@ -935,9 +944,16 @@ def _transcode(
 
     if not encoded.is_file() or not encoded.stat().st_size:
         raise CommandError(argv, 1, "Av1an produced no output")
+    # From here a stop keeps the encode: Av1an's chunks are gone by now.
+    resume.finish(work)
     # Before the grain step, whose calibration compares the encode with the
-    # source at the same times.
-    encode.keep_source_timing(read, encoded, chain, work)
+    # source at the same times. Nothing to do on an encode that has them already.
+    try:
+        encode.keep_source_timing(read, encoded, chain, work)
+    except encode.FramesLost:
+        resume.unfinish(work)
+        raise
+    resume.finish(work)     # it may have been written anew
 
     video = encoded
     if whole_film:

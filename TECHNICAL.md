@@ -1261,6 +1261,11 @@ starts is given a locale verified to exist, so transcodes are immune.
 
 - **Within a file**: Av1an keeps completed chunks under `work_dir`, so an
   interrupted encode restarts from the chunk it was on.
+- **After the encode**, Av1an joins the chunks into `encoded.mkv` and deletes them,
+  and the grain estimate, calibration and the mux are still to come. The encode's
+  size is then noted in `encode.json`, and a rerun that finds it whole goes
+  straight to the grain. Up to 0.4.4 every run began by deleting `encoded.mkv`, so a
+  stop during the grain estimate encoded the film again from its first frame.
 - **The scene list** is kept beside the chunks, not inside Av1an's temp directory.
   Av1an resumes only once it has written its chunk list, which comes after scene
   detection (and, with `hybrid`, after its keyframe scan and split). Stopped before
@@ -1334,6 +1339,12 @@ rerun, before anything else:
   the file for now), `restart` keeping the index, `continue` with the stored flags
   put back on the command line (remembered, so a rerun does not ask again), or
   `skip`. A file left for now keeps its chunks and its staged copy.
+
+A finished encode follows the same rules, except that the file Av1an was reading
+may be gone. It keeps the scene list it was cut by, whatever the scene settings
+are now, since its grain is drawn scene by scene. One whose frames turn out not to
+be the source's is not kept, and one that is damaged but of the right size goes
+with `clean --all`.
 
 Staging does not change the work directory, the output path or the ledger entry,
 so switching it on or off keeps half-finished work for as long as the file it was

@@ -4337,8 +4337,9 @@ class TestResumeFingerprint(unittest.TestCase):
         return encode.build_command(self.info, self.work / "encoded.mkv", self.chain, self.cfg,
                                     self.temp, denoise)
 
-    def _ask(self, _name, differences, _done, _total) -> str:
+    def _ask(self, _name, differences, state) -> str:
         self.asked.append(differences)
+        self.state = state
         return self.answer
 
     def _check(self, argv: list[str] | None = None, info: MediaInfo | None = None):
@@ -4453,6 +4454,63 @@ class TestResumeFingerprint(unittest.TestCase):
         self.assertTrue((self.temp / "chunks.json").is_file())
         self.assertEqual(self.asked, [])
 
+    def _finished(self) -> None:
+        """An encode Av1an finished, its chunks deleted with it."""
+        self._check()
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+        resume.finish(self.work)
+
+    def test_a_finished_encode_is_taken_up(self):
+        self._finished()
+        argv = self._argv()
+        for _ in range(2):      # and still is after the rerun is stopped too
+            self.assertEqual(self._check(argv), (argv, None))
+            self.assertTrue(resume.finished(self.work))
+        self.assertEqual(self.asked, [])
+
+    def test_an_encode_not_noted_as_finished_or_cut_short_since_is_not(self):
+        self._check()
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+        self.assertFalse(resume.finished(self.work), "Av1an may have been joining it")
+        resume.finish(self.work)
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4095)
+        self.assertFalse(resume.finished(self.work))
+        self._check()
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+        self.assertFalse(resume.finished(self.work), "the note went with the encode")
+
+    def test_a_finished_encode_of_a_replaced_source_is_not(self):
+        self._finished()
+        self._check(info=replace(self.info, size_bytes=self.info.size_bytes + 1))
+        self.assertFalse(resume.finished(self.work))
+
+    def test_a_finished_encode_does_not_need_the_file_it_read(self):
+        resume.check(self._argv(), self.info, replace(self.info, path=self.root / "staged.mkv"),
+                     self.cfg, self.work, ask=self._ask)
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+        resume.finish(self.work)
+        self._check()
+        self.assertTrue(resume.finished(self.work))
+
+    def test_settings_changed_after_the_encode_are_asked_about(self):
+        for answer, kept in (("skip", True), ("continue", True), ("restart", False)):
+            self._finished()
+            before, crf = self._argv(), self.cfg.encode.crf
+            self.cfg.encode.crf += 2
+            self.answer, self.asked = answer, []
+            argv, postponed = self._check()
+            self.assertEqual(len(self.asked), 1)
+            self.assertEqual(self.state, "all of it encoded")
+            self.assertEqual(bool(postponed), answer == "skip")
+            self.assertEqual(resume.finished(self.work), kept, answer)
+            if answer == "continue":
+                self.assertEqual(resume.flags(argv), resume.flags(before))
+                self._check()
+                self.assertEqual(len(self.asked), 1, "a rerun does not ask again")
+                self.assertTrue(resume.finished(self.work))
+            self.cfg.encode.crf = crf
+            shutil.rmtree(self.work)
+
     def test_changes_are_listed_flag_by_flag(self):
         before = {"-v": "--crf 29 --tf-strength -1 --tune 0", "-f": ""}
         after = {"-v": "--crf 31 --tf-strength 1 --tune 0", "-f": "-vf hqdn3d"}
@@ -4464,6 +4522,102 @@ class TestResumeFingerprint(unittest.TestCase):
         argv = ["av1an", "-v", "--crf 31", "-f", "-vf x", "-w", "1"]
         self.assertEqual(resume.with_flags(argv, {"-v": "--crf 29", "-m": "lsmash"}),
                          ["av1an", "-v", "--crf 29", "-w", "1", "-m", "lsmash"])
+
+
+class TestStopAfterTheEncode(unittest.TestCase):
+    """A stop during the grain estimate encoded the whole film again: the encode was
+    deleted at the start of every run, and Av1an's chunks go when it finishes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.source = self.root / "F.mkv"
+        self.source.write_bytes(b"s" * 100_000)
+        self.info = make_info(path=self.source, size_bytes=100_000)
+        self.cfg = config.Config()
+        self.cfg.grain.estimator = "svtfg"
+        self.cfg.grain.denoise_before_encode = False
+        self.cfg.output.min_saving_mib = 0
+        self.encodes = 0
+        self.timing = unittest.mock.Mock()
+        self.grain = unittest.mock.Mock(side_effect=KeyboardInterrupt)
+
+        def encoded(*_args, **kwargs):
+            if not kwargs.get("dry_run"):
+                self.encodes += 1
+                (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+
+        def muxed(_video, _info, out, *_args, **_kwargs):
+            Path(out).write_bytes(b"o" * 8)
+
+        for target, name, value in (
+                (pipeline.mux, "rehearse", unittest.mock.Mock()),
+                (pipeline.mux, "mux", muxed),
+                (pipeline.scenes, "detect", unittest.mock.Mock()),
+                (pipeline.encode, "run_encode", encoded),
+                (pipeline.encode, "keep_source_timing", self.timing),
+                (pipeline, "film_grain", self.grain)):
+            patch = unittest.mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _run(self, *, dry_run: bool = False):
+        return pipeline._transcode(self.source, self.info, self.info, self.root / "F.av1.mkv",
+                                   None, self.work, make_chain(), self.cfg, 0.0,
+                                   dry_run=dry_run)
+
+    def test_a_stop_during_the_grain_step_keeps_the_encode(self):
+        for _ in range(2):
+            with self.assertRaises(KeyboardInterrupt):
+                self._run()
+        self.grain.side_effect = lambda _read, base, *_args: (base, None)
+        self.assertEqual(self._run().status, "done")
+        self.assertEqual(self.encodes, 1)
+
+    def test_a_dry_run_leaves_it(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        self._run(dry_run=True)
+        self.assertTrue(resume.finished(self.work))
+
+    def test_a_stop_while_the_source_s_times_are_put_back_keeps_it_too(self):
+        self.timing.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        # Written anew with them, so of another size.
+        self.timing.side_effect = lambda *_args: (
+            self.work / resume.ENCODED).write_bytes(b"t" * 5000)
+        for _ in range(2):
+            with self.assertRaises(KeyboardInterrupt):
+                self._run()
+        self.assertEqual(self.encodes, 1)
+
+    def test_an_encode_without_the_source_s_frames_is_made_again(self):
+        self.timing.side_effect = encode.FramesLost("6698 frames, not 6699")
+        for _ in range(2):
+            with self.assertRaises(encode.FramesLost):
+                self._run()
+        self.assertEqual(self.encodes, 2)
+
+    def test_the_cuts_it_was_encoded_with_are_kept(self):
+        def listed() -> list[Path]:
+            return sorted(self.work.glob("scenes-*.json"))
+
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        scene = [{"start_frame": 0, "end_frame": 240, "zone_overrides": None}]
+        path = scenes.path(self.info, make_chain(), self.cfg, self.work)
+        path.write_text(json.dumps({"frames": 240, "scenes": scene, "split_scenes": scene}))
+        cut = path.read_text()
+        self.cfg.encode.min_scene_len += 1
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        self.assertEqual(self.encodes, 1)
+        self.assertEqual([p.read_text() for p in listed()], [cut])
+        self.assertNotEqual(listed(), [path], "under the new settings' name")
 
 
 class TestClean(unittest.TestCase):

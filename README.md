@@ -298,8 +298,8 @@ Files it predicts will miss the minimum saving are skipped without encoding.
 | `kill -STOP` / `-CONT` on Av1an's process group | Pause in place without losing anything (`ps -o pgid= -C av1an`). |
 | Power cut | As Ctrl-C, less the chunk in flight. |
 
-Finished chunks, scene detection, the grain estimate and the staged copy are
-kept, so a stop loses seconds of encoding. If a film's encoder settings changed
+Finished chunks, the finished encode, scene detection, the grain estimate and the
+staged copy are kept, so a stop loses seconds of encoding. If a film's encoder settings changed
 since it started, you are asked whether to start again, finish with the old
 settings, or leave it; without a terminal, `library.on_changed_settings`
 decides. A changed source starts again.

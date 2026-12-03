@@ -496,6 +496,10 @@ def _frame_count(chain: Toolchain, path: Path) -> int:
     return int(out) if out.isdigit() else 0
 
 
+class FramesLost(ValueError):
+    """The encode has not the source's frames: of no use, however often it is tried."""
+
+
 def keep_source_timing(info: MediaInfo, encoded: Path, chain: Toolchain, work: Path) -> None:
     """Give `encoded` the source's frame times, if the encode lost them.
 
@@ -519,7 +523,7 @@ def keep_source_timing(info: MediaInfo, encoded: Path, chain: Toolchain, work: P
     times = frame_times(chain, info.path)
     frames = _frame_count(chain, encoded)
     if len(times) != frames:
-        raise ValueError(f"the encode runs {actual:.1f}s against the source's {expected:.1f}s, "
+        raise FramesLost(f"the encode runs {actual:.1f}s against the source's {expected:.1f}s, "
                          f"and its {frames} frames cannot take the source's "
                          f"{len(times)} timestamps")
     stamps = work / "timestamps.txt"

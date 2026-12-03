@@ -1,4 +1,4 @@
-"""Whether the chunks Av1an finished on an earlier run still belong to this encode.
+"""Whether what an earlier run encoded still belongs to this encode.
 
 Av1an resumes from whatever chunk list it finds in its temp directory. It checks
 neither the source nor the settings, so on its own it would:
@@ -15,11 +15,17 @@ duration, the file Av1an reads, and the command line flags that shape the
 picture. A changed source or a lost file starts the film again. Changed settings
 are the operator's call (`library.on_changed_settings`): start again, finish the
 film as it began, or leave it for now.
+
+Av1an deletes its chunks once it has joined them. The joined encode is then all
+there is, with the grain and the mux still to come, so `finish` notes it in the
+fingerprint and a rerun takes it up by the same rules (`finished`). Without that
+a stop during the grain estimate encoded the whole film again.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from collections.abc import Callable
@@ -31,13 +37,14 @@ from .tools import VAPOURSYNTH_CHUNK_METHODS
 from .util import log
 
 FINGERPRINT = "encode.json"
+ENCODED = "encoded.mkv"     # what Av1an joins the chunks into
 # The Av1an flags that shape the picture. Workers, paths and the like do not.
 FLAGS = {"-v": "encoder", "--pix-format": "pixel format", "-m": "chunk method",
          "-f": "filters"}
 # Chunk methods whose chunks read the source itself, not split files Av1an made.
 READS_SOURCE = {*VAPOURSYNTH_CHUNK_METHODS, "select"}
 
-Ask = Callable[[str, list[str], int, int], str]
+Ask = Callable[[str, list[str], str], str]
 
 
 def flags(argv: list[str]) -> dict[str, str]:
@@ -94,19 +101,21 @@ def check(
     argv: list[str], info: MediaInfo, read: MediaInfo, cfg: Config, work: Path,
     *, ask: Ask | None = None,
 ) -> tuple[list[str], str | None]:
-    """Make Av1an's temp directory fit this encode, and say how to run it.
+    """Make what an earlier run left fit this encode, and say how to run it.
 
     Returns the command line to run -- `argv`, or `argv` with the flags the film
     started with -- and None; or a reason to leave the file for now. `ask` puts
     the choice to the operator; it defaults to a prompt when there is a terminal.
+    Whether there is anything left to run, `finished` says afterwards.
     """
     temp = work / "av1an"
     saved = work / FINGERPRINT
     now = {"source": [info.size_bytes, info.duration], "read": str(read.path),
            "flags": flags(argv)}
     earlier = fingerprint(work)
+    whole = finished(work)
 
-    if not (temp / "chunks.json").is_file():
+    if not whole and not (temp / "chunks.json").is_file():
         # Nothing cut yet, so nothing to keep. A scene list is kept apart.
         _save(saved, now)
         return argv, None
@@ -122,7 +131,7 @@ def check(
         return _restart(argv, temp, saved, now, keep_index=False)
     before = dict(earlier.get("flags") or {})
     was_read = str(earlier.get("read") or "")
-    if (was_read and was_read != now["read"] and not Path(was_read).exists()
+    if (not whole and was_read and was_read != now["read"] and not Path(was_read).exists()
             and before.get("-m", now["flags"]["-m"]) in READS_SOURCE):
         log.warning("  the encode was reading %s, which is gone; starting it again", was_read)
         return _restart(argv, temp, saved, now, keep_index=False)
@@ -131,26 +140,27 @@ def check(
     now["read"] = was_read or now["read"]
     differences = changes(before, now["flags"])
     if not differences:
-        _save(saved, now)
+        _save(saved, {**now, "finished": earlier["finished"]} if whole else now)
         return argv, None
     if earlier.get("continuing") == now["flags"]:
         log.info("  finishing with the settings it started with, as chosen before")
         return with_flags(argv, before), None
 
     done, total = progress(temp)
-    if not done:
+    if not whole and not done:
         log.info("  settings changed before any chunk finished; starting with the new ones")
         return _restart(argv, temp, saved, now, keep_index=True)
 
+    state = "all of it encoded" if whole else f"{done} of {total} chunks done"
     choice = cfg.library.on_changed_settings
     if choice == "ask":
         if ask is None and not sys.stdin.isatty():
-            log.warning("  the settings changed since this file's encode started, %d of %d "
-                        "chunks ago (%s). No terminal to ask on: leaving it for now. Set "
+            log.warning("  the settings changed since this file's encode started, %s (%s). "
+                        "No terminal to ask on: leaving it for now. Set "
                         "library.on_changed_settings to restart, continue or skip to decide "
-                        "without asking.", done, total, "; ".join(differences))
+                        "without asking.", state, "; ".join(differences))
             return argv, "settings changed mid-encode; waiting for a decision"
-        choice = (ask or prompt)(info.path.name, differences, done, total)
+        choice = (ask or prompt)(info.path.name, differences, state)
 
     if choice == "restart":
         log.info("  starting again with the new settings")
@@ -161,7 +171,7 @@ def check(
         # Remembered, so that a stop and a rerun with the same settings do not ask again.
         _save(saved, {**earlier, "read": now["read"], "continuing": now["flags"]})
         return with_flags(argv, before), None
-    log.info("  leaving it for now; its finished chunks are kept")
+    log.info("  leaving it for now; what is encoded is kept")
     return argv, "settings changed mid-encode; left for now"
 
 
@@ -172,6 +182,35 @@ def fingerprint(work: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return saved if isinstance(saved, dict) else None
+
+
+def finish(work: Path) -> None:
+    """Note that the encode in `work` is whole, for a rerun to take up. Again after
+    anything that rewrites it: the note holds its size, so that a file cut short
+    later (a power cut, a full disk) is not taken for the film."""
+    noted = fingerprint(work)
+    if noted is None:
+        return
+    with open(work / ENCODED, "rb") as encoded:
+        os.fsync(encoded.fileno())      # on the disk before the note that says so
+        size = os.fstat(encoded.fileno()).st_size
+    _save(work / FINGERPRINT, {**noted, "finished": size})
+
+
+def unfinish(work: Path) -> None:
+    """Take the note back: the encode is no use, and a rerun is to make it again."""
+    if noted := fingerprint(work):
+        noted.pop("finished", None)
+        _save(work / FINGERPRINT, noted)
+
+
+def finished(work: Path) -> bool:
+    """Whether `work` holds a whole encode, with only the grain and mux to come."""
+    size = (fingerprint(work) or {}).get("finished")
+    try:
+        return bool(size) and (work / ENCODED).stat().st_size == size
+    except OSError:
+        return False
 
 
 def _restart(argv: list[str], temp: Path, saved: Path, now: dict[str, object],
@@ -220,15 +259,14 @@ def progress(temp: Path) -> tuple[int, int]:
     return done, total
 
 
-def prompt(name: str, differences: list[str], done: int, total: int) -> str:
+def prompt(name: str, differences: list[str], state: str) -> str:
     """Ask on the terminal: restart, continue or skip."""
-    lines = [f"{name}: the settings changed since its encode started "
-             f"({done} of {total} chunks done):",
+    lines = [f"{name}: the settings changed since its encode started ({state}):",
              *(f"    {line}" for line in differences),
-             "  [r]estart with the new settings, discarding the finished chunks",
+             "  [r]estart with the new settings, discarding what is encoded",
              "  [c]ontinue with the settings it started with; the new ones apply to the "
              "next files",
-             "  [s]kip it for now, keeping the chunks"]
+             "  [s]kip it for now, keeping what is encoded"]
     print("\n".join(lines), file=sys.stderr, flush=True)
     while True:
         try:
