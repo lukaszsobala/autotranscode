@@ -572,7 +572,7 @@ def describe(chain: Toolchain) -> str:
         "(codecs the Vulkan driver decodes; Intel's needs ANV_DEBUG=video-decode "
         "in the environment)",
         f"hw decode   {', '.join(chain.hardware_decode) or 'none'}  (tried in this order "
-        "for scene cuts, grain and verify, per film, kept where it gives software's "
+        "for scene cuts, grain and verify, per video, kept where it gives software's "
         "frames exactly; Av1an and the encoder decode in software)",
         f"big cores   {chain.big_cores or 'all'}  (verify's filter passes run there)",
     ]

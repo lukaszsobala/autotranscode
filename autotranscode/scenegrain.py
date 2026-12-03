@@ -600,7 +600,7 @@ class Calibration:
             spread = (f"; luma by scene x{deciles[0]:.2f} to x{deciles[-1]:.2f} "
                       f"(10th to 90th percentile) over {len(luma)} scenes")
         return (f"luma x{self.film[0]:.2f}, Cb x{self.film[1]:.2f}, Cr x{self.film[2]:.2f} "
-                f"for the film{spread}")
+                f"for the whole video{spread}")
 
 
 def calibrate(energies: dict[int, Energies], mode: str,

@@ -354,9 +354,9 @@ stage_vapoursynth() {
 
 stage_lsmash() {
   # L-SMASH-Works' VapourSynth plugin, for encode.chunk_method "lsmash" (which
-  # "auto" picks when it loads). It indexes a film in seconds and hands Av1an exact
+  # "auto" picks when it loads). It indexes a video in seconds and hands Av1an exact
   # frames. Without it Av1an falls back to hybrid, which first decodes the whole
-  # film on one core to find its keyframes: about ten hours for 4K on an RK3588.
+  # video on one core to find its keyframes: about ten hours for 4K on an RK3588.
   log "Building the L-SMASH-Works VapourSynth plugin"
   mkdir -p "$BUILD_DIR"
   local src="$BUILD_DIR/lsmash-works"
@@ -518,7 +518,7 @@ Next steps:
   #   echo 'export PATH="\$HOME/.local/bin:\$HOME/.cargo/bin:\$PATH"' >> ~/.profile
   ${python} -m venv .venv && .venv/bin/pip install -e .
   cp config.example.toml ~/.config/autotranscode.toml
-  .venv/bin/autotranscode measure /path/to/a/few/films
+  .venv/bin/autotranscode measure /path/to/a/few/videos
   # calibrate grain.threshold_db from those numbers, then:
   .venv/bin/autotranscode run /path/to/library
 EOF

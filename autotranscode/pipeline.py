@@ -549,7 +549,7 @@ def _keep_scenes(scene_list: Path, muxed: Path, chain: Toolchain, work: Path,
     try:
         cuts.attach(chain, muxed, starts, frames, work, grain, about)
     except (CommandError, OSError) as exc:
-        log.warning("  the scene list is not kept in the film: %s",
+        log.warning("  the scene list is not kept in the file: %s",
                     str(exc).splitlines()[0] if str(exc) else exc)
 
 
@@ -562,7 +562,7 @@ def _sampled_grain(read: MediaInfo, base: Path, chain: Toolchain, cfg: Config,
     take the grain out of a finished film. Finding no grain is an answer."""
     table = grain.estimate_with_svt(read, chain, cfg, work)
     if table is None:
-        log.warning("  no grain found in the samples; the film goes without grain")
+        log.warning("  no grain found in the samples; the video goes without grain")
         return base, None
     grainy = work / "grainy.mkv"
     grain.apply_table(base, table, chain, grainy)

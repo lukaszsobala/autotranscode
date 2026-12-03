@@ -98,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     sample_cmd = sub.add_parser(
         "sample",
         help="encode a few random minutes of a few random files per resolution band, "
-             "to check the settings on more than the films they were tuned on",
+             "to check the settings on more than the videos they were tuned on",
     )
     sample_cmd.add_argument("inputs", nargs="+", type=Path)
     sample_cmd.add_argument("-n", "--per-band", type=int, default=3,
@@ -148,30 +148,30 @@ def build_parser() -> argparse.ArgumentParser:
     clean_cmd.add_argument("--unknown", action="store_true",
                            help="also remove work whose source cannot be told")
     clean_cmd.add_argument("--all", action="store_true", dest="everything",
-                           help="also remove resumable work: every film starts again")
+                           help="also remove resumable work: every video starts again")
     clean_cmd.add_argument("--samples", action="store_true",
                            help="also remove `sample`'s results: reports, excerpts, encodes "
                                 "and snapshots")
 
     regrain_cmd = sub.add_parser(
         "regrain",
-        help="give films already encoded the grain a run makes now, estimated and "
+        help="give finished encodes the grain a run makes now, estimated and "
              "calibrated scene by scene: no new encode, each file replaced in place",
     )
     regrain_cmd.add_argument("inputs", nargs="*", type=Path,
                              help="outputs, or folders of them (default: every finished "
-                                  "film in the ledger)")
+                                  "encode in the ledger)")
     regrain_cmd.add_argument("-n", "--dry-run", action="store_true",
-                             help="list the films and their sources, change nothing")
+                             help="list the encodes and their sources, change nothing")
     regrain_cmd.add_argument("--force", action="store_true",
-                             help="also films whose grain the current method made already")
+                             help="also encodes whose grain the current method made already")
 
     sub.add_parser("doctor", help="check that the required tools are present and capable")
 
     update_cmd = sub.add_parser(
         "update",
         help="say whether there is a newer autotranscode and which tools it updates, "
-             "and queue it to install once the film in progress is finished",
+             "and queue it to install once the video in progress is finished",
     )
     update_cmd.add_argument("--check", action="store_true",
                             help="only say whether there is an update (exit code 1 if so)")
@@ -310,7 +310,7 @@ def cmd_measure(inputs: list[Path], cfg: config.Config, chain: tools.Toolchain) 
         print("Files below it take the grain route. Adjust the threshold so it lands\n"
               "between your visibly clean and visibly grainy titles.")
     else:
-        print("With these settings the score decides nothing: every film gets a grain\n"
+        print("With these settings the score decides nothing: every video gets a grain\n"
               "table, and calibration after the encode decides how much to keep. It only\n"
               "matters with grain.estimator = \"grav1synth\" or grain.denoise_before_encode.")
     return 0

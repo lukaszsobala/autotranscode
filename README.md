@@ -1,9 +1,11 @@
 # autotranscode
 
-Shrinks a film library to AV1 without losing the film grain. Encoders smooth
+Shrinks a video library to AV1 without losing the film grain. Encoders smooth
 grain away and leave a waxy picture; autotranscode encodes with SVT-AV1 at
 settings that keep texture, then measures, scene by scene, how much grain the
-encode lost, and puts it back with AV1 grain synthesis.
+encode lost, and puts it back with AV1 grain synthesis. It takes any kind of
+video: films, series, documentaries, home recordings. One without grain is
+encoded the same way and gets none.
 
 | Film | Source | AV1 | Smaller |
 |---|---:|---:|---:|
@@ -18,14 +20,14 @@ put back is 94-105% as strong as the grain the encode lost.
 It is a CPU encode at a slow preset: a 1080p film takes about 7 hours on an
 RK3588 board.
 
-## Try it on one film
+## Try it on one video
 
 ```bash
 git clone https://github.com/lukaszsobala/autotranscode && cd autotranscode
 ./scripts/bootstrap.sh                 # builds the tools: long, once
 python3 -m venv .venv && .venv/bin/pip install -e .
-.venv/bin/autotranscode plan film.mkv  # what it would do, without encoding
-.venv/bin/autotranscode run film.mkv   # writes film.av1.mkv next to it
+.venv/bin/autotranscode plan video.mkv  # what it would do, without encoding
+.venv/bin/autotranscode run video.mkv   # writes video.av1.mkv next to it
 ```
 
 ## Four public-domain examples
@@ -76,7 +78,7 @@ format, than about AV1.
 96 Mbps). 30% smaller; fine texture 83% without the grain; grain put back 105%.
 Its grain is expensive to encode: with the smoothing off
 (`grain.denoise_before_encode = false`) the encode was heading for 8% smaller,
-below the 10% a film must save, and autotranscode left the file alone.
+below the 10% a video must save, and autotranscode left the file alone.
 
 ![Charade: a payphone dial in the source, the AV1 encode without grain, and as played](docs/grain-charade.png)
 
@@ -123,9 +125,9 @@ where the encode differs from the source in more than grain.*
   lasts longer than one frame, and a paused frame shows them more than playback
   does. autotranscode uses patterns chosen for showing the least of this, but
   none is free of it.
-- **It cannot be as coarse as much film grain.** AV1 can draw coarser grain, but
+- **Film grain is often coarser than it can be.** AV1 can draw coarser grain, but
   only with longer filters, and the longer the filter, the plainer the repeats:
-  blotches, arcs, swirls. autotranscode stops before they show, so where a film's
+  blotches, arcs, swirls. autotranscode stops before they show, so where the source's
   grain is coarse, the grain put back is finer.
 - **Its strength is matched scene by scene, not by brightness.** AV1 lets grain
   vary with brightness, and the estimate of the source's grain sets that curve;
@@ -142,13 +144,13 @@ It drives tools that already do the hard parts well:
 |---|---|
 | [SVT-AV1](https://github.com/AOMediaCodec/SVT-AV1) 4.x | The encoder |
 | [Av1an](https://github.com/rust-av/Av1an) | Scene detection, chunking, parallel workers, resume |
-| [SvtFgEssential](https://github.com/nekotrix/SVT-AV1-Essential) | Estimates the film's grain, frame by frame (SVT-AV1-Essential's standalone estimator) |
+| [SvtFgEssential](https://github.com/nekotrix/SVT-AV1-Essential) | Estimates the source's grain, frame by frame (SVT-AV1-Essential's standalone estimator) |
 | [grav1synth](https://github.com/rust-av/grav1synth) | Writes the grain table into the finished AV1 stream |
 | [av-scenechange](https://github.com/rust-av/av-scenechange) | Finds scene cuts for `regrain` (the detector Av1an uses) |
 | [jellyfin-ffmpeg](https://github.com/jellyfin/jellyfin-ffmpeg) 8 | Probing, decoding, muxing, and `tonemapx` for Dolby Vision profile 5 |
 
 This repository is the policy layer: what to encode and with which settings, how
-grainy a film is, which audio to keep, what to do when a step fails, and how to
+grainy a video is, which audio to keep, what to do when a step fails, and how to
 stop and resume. [TECHNICAL.md](TECHNICAL.md) has the details and how the
 settings were arrived at.
 
@@ -210,7 +212,7 @@ docker stop transcode          # a checkpoint, like Ctrl-C; run again to resume
 |---|---|---|
 | `/config` | `CONFIG_DIR` | `autotranscode.toml` |
 | `/data` | `DATA_DIR` | the container's home: work directory, state, staging, logs |
-| the library's own path | `LIBRARY` | your films, at the same path as on the host |
+| the library's own path | `LIBRARY` | your videos, at the same path as on the host |
 
 Leave `[paths]` tool entries unset in the container. For hardware decoding, add
 `-f compose.yaml -f compose.vaapi.yaml` (Intel or AMD GPU) or
@@ -222,8 +224,8 @@ terminal, the log gets a progress line an hour instead of a progress bar.
 ```bash
 cp config.example.toml ~/.config/autotranscode.toml   # optional; defaults apply without it
 autotranscode doctor
-autotranscode plan /media/films       # the decisions and commands, without encoding
-autotranscode run  /media/films       # files, folders, or a .txt list of paths
+autotranscode plan /media/videos       # the decisions and commands, without encoding
+autotranscode run  /media/videos       # files, folders, or a .txt list of paths
 ```
 
 | Command | What it does |
@@ -235,7 +237,7 @@ autotranscode run  /media/films       # files, folders, or a .txt list of paths
 | `estimate` | Encode short excerpts of each file and rank the library by space saved per hour of encoding; `run` then goes in that order |
 | `verify SOURCE ENCODED` | Score an encode where the eye looks: low-pass PSNR, grain retained, snapshots of the worst frames |
 | `sample` | Encode a few random minutes of a few files per resolution, to check the settings on the rest of a library |
-| `regrain` | Give finished films the current grain without encoding them again |
+| `regrain` | Give finished encodes the current grain without encoding them again |
 | `update` | Say whether a newer release exists and which tools it changes; queue it |
 | `clean` | Remove work no run will use again (`--dry-run` lists it) |
 
@@ -246,27 +248,27 @@ and `generic` elsewhere; `workstation` is for many fast cores.
 
 ### Film grain
 
-Nothing to set up. A film the grain probe finds grainy is lightly denoised before
-the encode (`grain.denoise_before_encode`), which makes the file smaller for a
-little fine detail. After the encode, SvtFgEssential estimates the grain of every
+Nothing to set up. A video the grain probe finds grainy is lightly denoised before
+the encode (`grain.denoise_before_encode`), which makes the file smaller at the
+cost of a little fine detail. After the encode, SvtFgEssential estimates the grain of every
 frame of the source, several scenes at a time, one process per core.
 autotranscode then measures, in the flattest parts of each scene, the grain the
 encode lost: how coarse it is and how strong. The grain put back is drawn as
 close to that coarseness as AV1 allows, and scaled scene by scene to that
 strength; the estimate supplies how the grain varies with brightness
 ([TECHNICAL.md](TECHNICAL.md#grain-texture) explains the texture and its limits,
-[the whole-film estimate](TECHNICAL.md#the-whole-film-estimate) the measurements). A
+[the whole-video estimate](TECHNICAL.md#the-whole-video-estimate) the measurements). A
 clean source ships without grain (`grain.mode = "auto"`); `"always"` keeps a
 little, `"never"` skips it.
 
 AV1 carries grain as parameters in the frame headers, so `autotranscode regrain`
-gives films already encoded the current grain by rewriting those headers. It
-needs each film's source, checks the new file (tracks, packets, tags,
-chapters, length) before it replaces the old one, and leaves films whose grain
+gives finished encodes the current grain by rewriting those headers. It
+needs each one's source, checks the new file (tracks, packets, tags,
+chapters, length) before it replaces the old one, and leaves files whose grain
 is already current, so a regrain of a whole library can be stopped and started
-again. Every film keeps its scene cuts inside it, as a small attachment, so a
+again. Every encode keeps its scene cuts inside it, as a small attachment, so a
 later regrain does not need to find them again. The same attachment notes how
-the film was made: the encoder settings, the source, and the grain factors.
+it was made: the encoder settings, the source, and the grain factors.
 
 ### Checking quality
 
@@ -279,7 +281,7 @@ both files.
 
 ```bash
 autotranscode verify SOURCE ENCODED --snapshots ./snaps
-autotranscode sample /media/films -n 3 --minutes 4    # reruns finish the same draw
+autotranscode sample /media/videos -n 3 --minutes 4    # reruns finish the same draw
 ```
 
 `sample` draws `n` files per resolution band, skips openings and end credits,
@@ -299,8 +301,8 @@ Files it predicts will miss the minimum saving are skipped without encoding.
 | Power cut | As Ctrl-C, less the chunk in flight. |
 
 Finished chunks, the finished encode, scene detection, the grain estimate and the
-staged copy are kept, so a stop loses seconds of encoding. If a film's encoder settings changed
-since it started, you are asked whether to start again, finish with the old
+staged copy are kept, so a stop loses seconds of encoding. If the encoder settings
+changed since a video was started, you are asked whether to start again, finish with the old
 settings, or leave it; without a terminal, `library.on_changed_settings`
 decides. A changed source starts again.
 
@@ -314,8 +316,8 @@ autotranscode update            # is there a newer release? queue it
 autotranscode update --check    # only say (exit code 1 when there is one)
 ```
 
-A run cannot pause halfway through a film, so an update is queued. The run
-finishes its current film, installs the update, rebuilds the tools that
+A run cannot pause halfway through a video, so an update is queued. The run
+finishes its current one, installs the update, rebuilds the tools that
 changed, and carries on. With nothing running, `update` installs straight away.
 A checkout with changes of its own is left alone. jellyfin-ffmpeg and mkvmerge
 come from the system's package manager, not from `update`. In Docker, update the
@@ -324,13 +326,13 @@ checkout and rebuild the image.
 ### Cleaning up
 
 ```bash
-autotranscode clean --dry-run /media/films   # what would go, what stays, and why
-autotranscode clean /media/films
+autotranscode clean --dry-run /media/videos   # what would go, what stays, and why
+autotranscode clean /media/videos
 ```
 
 It removes work directories, staged copies and half-written outputs that no run
 will use again. It keeps work that can be resumed, a stopped `regrain`'s included
-(`--all` removes it too), and never touches the film a run is working on. Work whose
+(`--all` removes it too), and never touches the video a run is working on. Work whose
 source's folder is missing or empty stays as well: the disk may not be mounted.
 
 ## Staging
@@ -346,8 +348,8 @@ directory = ""          # empty: <work_dir>/staging
 min_free_multiple = 1.5 # free space needed, as a multiple of the source
 ```
 
-`regrain` stages too: one read of the source and of the film, and one write.
-At most the source and the film's video track twice are on local storage at
+`regrain` stages too: one read of the source and of the encode, and one write.
+At most the source and the encode's video track twice are on local storage at
 once. If there is not enough room, or the copy fails, the file is processed in
 place.
 
@@ -357,11 +359,11 @@ The encode runs on the CPU. The passes autotranscode runs itself (scene cuts,
 the grain estimate and calibration, `verify`) decode H.264, HEVC and AV1 on
 hardware where that gives exactly software's frames: Rockchip's decoders, NVIDIA
 (NVDEC), Intel (Vulkan if turned on, then Quick Sync, then VA-API), AMD (VA-API),
-and Apple (VideoToolbox). Each film is checked before its decoder is used: three
-stretches are decoded both ways and compared frame by frame. A film that
+and Apple (VideoToolbox). Each video is checked before its decoder is used: three
+stretches are decoded both ways and compared frame by frame. A video that
 differs, or that the hardware cannot decode, goes to the next decoder, or to
-software. So does one whose hardware decode fails part way where software's
-does not, and the failed work is done again in software.
+software. If the hardware fails later on, where software does not, the failed
+work is done again in software and the video moves to the next decoder too.
 Rockchip's AV1 decoder is not used. `doctor` lists the decoders it will try;
 `machine.hardware_decode = "off"` turns this off.
 
@@ -371,7 +373,7 @@ Vulkan copies decoded frames back to memory faster than Quick Sync does, but
 Mesa's Intel driver offers video decoding only when the environment has
 `ANV_DEBUG=video-decode`. autotranscode does not set it for you. To turn it on:
 
-- **For one run:** `ANV_DEBUG=video-decode autotranscode run /media/films`
+- **For one run:** `ANV_DEBUG=video-decode autotranscode run /media/videos`
 - **For your shell:** add `export ANV_DEBUG=video-decode` to `~/.profile`
   (or `~/.bashrc`, `~/.zshrc`).
 - **For a desktop session started by systemd:** put the line

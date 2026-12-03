@@ -4,8 +4,8 @@
 # Start from a machine profile, then override only what differs.
 #
 #   autotranscode -c ~/.config/autotranscode.toml doctor
-#   autotranscode -c ~/.config/autotranscode.toml measure /media/films/*.mkv
-#   autotranscode -c ~/.config/autotranscode.toml run /media/films
+#   autotranscode -c ~/.config/autotranscode.toml measure /media/videos/*.mkv
+#   autotranscode -c ~/.config/autotranscode.toml run /media/videos
 
 [machine]
 # "auto"        rk3588 on an RK3588 board, generic anywhere else.
@@ -27,7 +27,7 @@ profile = "auto"
 # unless you want to override that.
 # workers = 1
 
-# Scheduling priority, so an unattended crawl leaves the machine usable.
+# Scheduling priority, so that a long run leaves the machine usable.
 nice = 10
 
 # Hardware decoding for the passes autotranscode runs itself (scene cuts, the
@@ -35,7 +35,7 @@ nice = 10
 # software. "auto" tries rkmpp (Rockchip), cuda (NVIDIA), vulkan (Intel), qsv
 # (Intel), vaapi (AMD, and Intel where qsv will not do) and videotoolbox (macOS),
 # whichever this ffmpeg has and whose device opens, in that order, and uses one for
-# a film only after a stretch of it decoded exactly as software decodes it. "off"
+# a video only after stretches of it decoded exactly as software decodes it. "off"
 # decodes in software; a name tries only that one.
 #
 # vulkan on Intel needs ANV_DEBUG=video-decode in the environment autotranscode is
@@ -78,9 +78,9 @@ keyint_sec = 10.0   # Keyframe interval in seconds.
 
 # How Av1an hands each chunk's frames to the encoder. "auto" takes "lsmash" when
 # the L-SMASH-Works VapourSynth plugin loads (`scripts/bootstrap.sh lsmash`), and
-# "hybrid" otherwise. lsmash indexes a film in seconds and seeks to exact frames;
+# "hybrid" otherwise. lsmash indexes a video in seconds and seeks to exact frames;
 # its index goes to the work directory, never next to the source. hybrid needs
-# only FFmpeg, but first decodes the whole film on one core to find keyframes --
+# only FFmpeg, but first decodes the whole video on one core to find keyframes --
 # a 5-minute 4K excerpt took 21 minutes, a 4K feature about ten hours -- and
 # copies the video stream into split files. `doctor` lists the plugins that load.
 chunk_method = "auto"
@@ -139,7 +139,7 @@ crf_max_drop = 7.0       # never further below `crf` than this
 # shadows smearing into blocks on a grainy 1080p film where more bits and variance
 # boost did not. Under synthesised grain, 50 kept the darkest scenes of eleven
 # 1080p films clean where 0 blocked in three; 100 cost 1.2x the size of 50.
-# It acts on whole frames, so a dim film pays for it on most of them.
+# It acts on whole frames, so a dim video pays for it on most of them.
 [encode.luminance_qp_bias]
 3000 = 0
 1700 = 50
@@ -166,7 +166,7 @@ samples = 0          # excerpts per file. 0 scales with runtime, within the boun
 min_samples = 3
 max_samples = 6
 sample_seconds = 10
-# With grain.denoise_before_encode on, probe grain first, so that a grainy film is
+# With grain.denoise_before_encode on, probe grain first, so that a grainy video is
 # sampled denoised, as the real run would encode it. Otherwise it does not run.
 grain_probe = true
 
@@ -177,14 +177,14 @@ grain_probe = true
 mode = "auto"
 
 # "sampled" analyses a few short excerpts (fast, modest disk use).
-# "full" analyses the entire film: more faithful, but needs lossless scratch space
+# "full" analyses the entire video: more faithful, but needs lossless scratch space
 # proportional to the whole runtime. Expect tens of GiB.
 analysis = "sampled"
 samples = 10           # excerpts for the grain table and its calibration
 sample_seconds = 3
 
-# Denoise before the encode, for films scoring below threshold_db; grain synthesis
-# puts the grain back. Smaller files from grainy films for a little fine detail.
+# Denoise before the encode, for videos scoring below threshold_db; grain synthesis
+# puts the grain back. Grainy videos come out smaller and lose a little fine detail.
 denoise_before_encode = true
 denoise_filter = "hqdn3d"
 denoise_strength = "auto"    # "auto" picks from the measured score; or set e.g. "hqdn3d=1.4:1.0:6:6"
@@ -200,9 +200,9 @@ threshold_db = 44.0
 keep_table = true            # keep the generated .tbl next to the work dir for inspection
 
 # Who estimates the grain:
-# "svtfg"      SvtFgEssential over the whole film, after the encode, one table entry
+# "svtfg"      SvtFgEssential over the whole video, after the encode, one table entry
 #              per frame, calibrated scene by scene. The default.
-# "svt"        SVT-AV1's estimate on the samples above, one table for the film.
+# "svt"        SVT-AV1's estimate on the samples above, one table for the video.
 # "grav1synth" `grav1synth diff` against a denoised copy of the samples.
 estimator = "svtfg"
 svtfg_jobs = 0               # SvtFgEssential processes; 0 = one per big core
@@ -222,8 +222,8 @@ calibration_window = 4       # frames per window, each just after a keyframe
 # disk would keep it busy just as reading did. The net effect is one read at the
 # start, one write at the end, and an idle disk in between.
 #
-# `regrain` stages as well: the source is copied, the film taken apart (one read),
-# the new film put together locally and written back once.
+# `regrain` stages as well: the source is copied, the encode taken apart (one read),
+# the new file put together locally and written back once.
 #
 # Worth turning on when the library is on different (slower) storage than
 # paths.work_dir. Pointless when they are the same device.
@@ -246,7 +246,7 @@ min_free_multiple = 1.5
 keep = false
 
 [dolby_vision]
-# Dolby Vision carries an RPU alongside a base layer. The RPU cannot come with us:
+# Dolby Vision carries an RPU alongside a base layer. The RPU cannot be kept:
 # Av1an's chunked pipeline does not carry it through, and it would not survive the
 # re-encode regardless. The base layer, however, usually can.
 #
@@ -291,7 +291,7 @@ mode = "copy"                # copy | none | text-only (drops PGS/VobSub bitmaps
 [output]
 suffix = ".av1"              # movie.mp4 -> movie.av1.mkv; always Matroska
 # Empty writes next to the source. A directory mirrors the folders below the one
-# given to `run`, so that two films with the same file name do not collide; files
+# given to `run`, so that two videos with the same file name do not collide; files
 # named one by one, or through a .txt list, go to its top.
 directory = ""
 # Percent, not a fraction: 10.0 means "must be at least 10% smaller than the
@@ -307,7 +307,7 @@ min_saving_mib = 100.0
 # is encoded, the finished chunks are set against the bytes the source spends on
 # the same frames, and the encode stops as soon as the projected result misses
 # either minimum. The file is recorded as skipped and not tried again until
-# the encode settings change. A grainy film can come out larger than its source
+# the encode settings change. A grainy video can come out larger than its source
 # after days of encoding; this finds out in hours. 0 turns the check off.
 check_saving_after_percent = 10.0
 replace_source = false       # true deletes the original after a successful encode, once the
@@ -326,7 +326,7 @@ min_duration_sec = 60.0      # ignore clips and samples
 min_bits_per_pixel = 0.03
 recursive = true
 
-# A film stopped partway whose encoder settings (CRF, preset, filters...) have
+# A video stopped partway whose encoder settings (CRF, preset, filters...) have
 # changed since. Its finished chunks were made with the old ones, and Av1an would
 # finish it with them while taking the filters from the new. "ask" puts the choice
 # on the terminal, and without a terminal (Docker, systemd) leaves the file for

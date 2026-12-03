@@ -331,7 +331,7 @@ def attach(chain: Toolchain, path: Path, starts: Sequence[int], frames: int,
     """
     tool = mkvpropedit(chain)
     if tool is None:
-        log.info("  the scene list is not kept in the film: mkvpropedit (MKVToolNix) "
+        log.info("  the scene list is not kept in the file: mkvpropedit (MKVToolNix) "
                  "not found")
         return False
     data = work / ATTACHMENT
