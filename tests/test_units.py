@@ -509,6 +509,23 @@ class TestLedger(unittest.TestCase):
             ledger = Ledger(state)
             self.assertEqual(ledger.records["/a.mkv::1"].output, "/a.av1.mkv")
 
+    def test_a_state_file_that_cannot_be_read_is_kept(self):
+        # One comma short by hand, and the next film done saved over every other.
+        with tempfile.TemporaryDirectory() as tmp:
+            state, source = Path(tmp) / "state.json", Path(tmp) / "a.mkv"
+            source.write_bytes(b"a")
+            for number, broken in enumerate((b'{"records": {"/a.mkv::1": {}', b"[]", b"\xff\xfe",
+                                             b'{"records": []}'), 1):
+                state.write_bytes(broken)
+                with self.assertLogs(util.log, "WARNING"):
+                    ledger = Ledger(state)
+                    self.assertEqual(state.read_bytes(), broken, "reading changes nothing")
+                    ledger.record(source, Record(str(source), "done"))
+                aside = state.with_name("state.json.unreadable" + (str(number) if number > 1
+                                                                   else ""))
+                self.assertEqual(aside.read_bytes(), broken)
+                self.assertIsNotNone(Ledger(state).already_done(source))
+
     def test_roundtrip_and_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "film.mkv"
@@ -4583,6 +4600,64 @@ class TestStopAfterTheEncode(unittest.TestCase):
         self._run(dry_run=True)
         self.assertTrue(resume.finished(self.work))
 
+    def test_a_dry_run_writes_nothing_in_the_work_directory(self):
+        # It holds no lock: a run may be at work there, and its mark, scene lists
+        # and scans went.
+        self.cfg.paths.work_dir = str(self.root / "films")
+        self.cfg.grain.denoise_before_encode = True
+        with unittest.mock.patch.object(pipeline, "probe", return_value=self.info), \
+                unittest.mock.patch.object(grain, "measure") as measure:
+            measure.return_value = GrainReport(38.0, [38.0], [1.0], grainy=True,
+                                               denoise_filter="hqdn3d")
+            pipeline.process_one(self.source, make_chain(), self.cfg, dry_run=True)
+            self.assertFalse(self.cfg.work_dir.exists())
+
+            work = pipeline._work_dir(self.source, self.cfg)
+            parts = work / "scenes-0123456789abcdef.parts"
+            parts.mkdir()
+            for path in (work / pipeline.RUNNING_FILE, work / "scenes-fedcba9876543210.json",
+                         work / "keyframes-0123456789abcdef.json", parts / "0000000-end.json",
+                         work / resume.ENCODED):
+                path.write_text("1")
+            before = {path: path.stat().st_mtime_ns for path in work.rglob("*")}
+            pipeline.process_one(self.source, make_chain(), self.cfg, dry_run=True)
+            self.assertEqual({path: path.stat().st_mtime_ns for path in work.rglob("*")}, before)
+            self.assertFalse(measure.call_args.args[3].is_relative_to(self.cfg.work_dir))
+
+    def _replacing(self, length: float | None) -> None:
+        self.cfg.output.replace_source = True
+        self.grain.side_effect = lambda _read, base, *_args: (base, None)
+        made = (unittest.mock.Mock(side_effect=ValueError("no video")) if length is None else
+                unittest.mock.Mock(return_value=replace(self.info, duration=length)))
+        with unittest.mock.patch.object(pipeline, "probe", made):
+            self.assertEqual(self._run().status, "done")
+        self.assertTrue((self.root / "F.av1.mkv").is_file())
+
+    def test_the_source_is_deleted_for_an_output_of_its_length(self):
+        self._replacing(self.info.duration + 0.04)
+        self.assertFalse(self.source.exists())
+
+    def test_the_source_is_kept_when_the_output_is_shorter_or_unreadable(self):
+        for length in (self.info.duration * 0.9, None):
+            with self.assertLogs(util.log, "WARNING"):
+                self._replacing(length)
+            self.assertTrue(self.source.exists())
+            (self.root / "F.av1.mkv").unlink()
+            self.work.mkdir()
+
+    def test_the_output_is_on_the_disk_before_its_source_and_encode_go(self):
+        steps: list[str] = []
+        real = util.flush
+
+        def flush(path: Path) -> None:
+            steps.append(path.name)
+            self.assertTrue(self.source.exists() and (self.work / resume.ENCODED).exists())
+            real(path)
+
+        with unittest.mock.patch.object(pipeline, "flush", flush):
+            self._replacing(self.info.duration)
+        self.assertEqual(steps, ["F.av1.mkv.part", self.root.name])
+
     def test_a_stop_while_the_source_s_times_are_put_back_keeps_it_too(self):
         self.timing.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
@@ -4629,6 +4704,8 @@ class TestClean(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.library = self.root / "library"
         self.library.mkdir()
+        # An empty library reads as a disk not mounted.
+        (self.library / "Another film.mkv").write_bytes(b"x")
         self.cfg = config.Config()
         self.cfg.paths.work_dir = str(self.root / "work")
         self.cfg.paths.state_file = str(self.root / "work" / "state.json")
@@ -4670,6 +4747,43 @@ class TestClean(unittest.TestCase):
         shutil.rmtree(self.library)
         self.assertFalse(self._plan()[work].remove)
         self.assertTrue(self._plan(unknown=True)[work].remove)
+
+    def test_an_empty_folder_is_a_mount_point_without_its_disk(self):
+        # Films at the top of the disk: their folder is still there without it.
+        work = self._work(self._film())
+        for film in self.library.iterdir():
+            film.unlink()
+        self.assertFalse(self._plan()[work].remove)
+        self.assertTrue(self._plan(unknown=True)[work].remove)
+
+    def test_a_stopped_regrain_is_kept(self):
+        source = self._film()
+        work = self._work(source)
+        output = pipeline.output_for(source, self.cfg)
+        output.write_bytes(b"o" * 50)
+        self.ledger.record(source, Record(source=str(source), status="done", output=str(output)))
+        (work / regrain.VIDEO_NOTE).write_text(json.dumps(regrain._film_stamp(output, 0)))
+        self.assertFalse(self._plan()[work].remove)
+        self.assertTrue(self._plan(everything=True)[work].remove)
+        output.write_bytes(b"o" * 51)
+        self.assertTrue(self._plan()[work].remove, "of a film that has changed since")
+
+    def test_an_estimate_does_not_outweigh_a_finished_encode(self):
+        source = self._film()
+        work = self._work(source)
+        self.ledger.record_guess(source, Guess(str(source), 100, 99, 60.0, 30.0,
+                                               pipeline.size_key(self.cfg, self.chain)))
+        self.assertTrue(self._plan()[work].remove)
+        (work / resume.FINGERPRINT).write_text(json.dumps({"source": [100, 60.0]}))
+        (work / resume.ENCODED).write_bytes(b"e" * 10)
+        resume.finish(work)
+        self.assertFalse(self._plan()[work].remove)
+        ran: list[Path] = []
+        with unittest.mock.patch.object(pipeline, "process_one",
+                                        lambda path, *_a, **_k: ran.append(path) or
+                                        Record(str(path), "done")):
+            pipeline.process_all([source], self.chain, self.cfg, self.ledger)
+        self.assertEqual(ran, [source])
 
     def test_finished_work_is_removed_but_a_kept_grain_table_stays(self):
         source = self._film()

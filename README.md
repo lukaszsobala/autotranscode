@@ -329,8 +329,9 @@ autotranscode clean /media/films
 ```
 
 It removes work directories, staged copies and half-written outputs that no run
-will use again. It keeps work that can be resumed (`--all` removes it too) and
-never touches the film a run is working on.
+will use again. It keeps work that can be resumed, a stopped `regrain`'s included
+(`--all` removes it too), and never touches the film a run is working on. Work whose
+source's folder is missing or empty stays as well: the disk may not be mounted.
 
 ## Staging
 
@@ -391,7 +392,8 @@ one frame per frame). For a file flagged wrongly, name the field order
 - Files whose tracks the mux would refuse: the mux is tried on 5 seconds first.
 - Outputs that already exist: nothing is overwritten. A file that appears under
   the output's name during the encode is kept, and the encode saved beside it.
-- Originals are deleted only with `output.replace_source = true`.
+- Originals are deleted only with `output.replace_source = true`, and then only once
+  the output is on the disk and reads back as long as its source.
 
 ## Configuration
 

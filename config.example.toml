@@ -307,7 +307,8 @@ min_saving_mib = 100.0
 # the encode settings change. A grainy film can come out larger than its source
 # after days of encoding; this finds out in hours. 0 turns the check off.
 check_saving_after_percent = 10.0
-replace_source = false       # true deletes the original after a successful encode
+replace_source = false       # true deletes the original after a successful encode, once the
+                             # output is on the disk and as long as the original
 
 [library]
 extensions = [".mkv", ".mp4", ".m4v", ".avi", ".ts", ".mov", ".webm", ".wmv"]

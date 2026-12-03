@@ -25,7 +25,6 @@ a stop during the grain estimate encoded the whole film again.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import sys
 from collections.abc import Callable
@@ -34,7 +33,7 @@ from pathlib import Path
 from .config import Config
 from .probe import MediaInfo
 from .tools import VAPOURSYNTH_CHUNK_METHODS
-from .util import log
+from .util import flush, log
 
 FINGERPRINT = "encode.json"
 ENCODED = "encoded.mkv"     # what Av1an joins the chunks into
@@ -191,10 +190,8 @@ def finish(work: Path) -> None:
     noted = fingerprint(work)
     if noted is None:
         return
-    with open(work / ENCODED, "rb") as encoded:
-        os.fsync(encoded.fileno())      # on the disk before the note that says so
-        size = os.fstat(encoded.fileno()).st_size
-    _save(work / FINGERPRINT, {**noted, "finished": size})
+    flush(work / ENCODED)       # on the disk before the note that says so
+    _save(work / FINGERPRINT, {**noted, "finished": (work / ENCODED).stat().st_size})
 
 
 def unfinish(work: Path) -> None:

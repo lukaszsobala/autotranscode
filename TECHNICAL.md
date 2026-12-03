@@ -1355,7 +1355,14 @@ complete, so a half-written file can never be read as "already transcoded". With
 staging on, the mux is written to the staging directory, usually another
 filesystem, so moving it is a copy: that copy also goes to `.part` beside the
 destination and is renamed once whole. A stop partway through removes the
-`.part`; a power cut leaves it for `clean`.
+`.part`; a power cut leaves it for `clean`. It is flushed to the disk before the
+rename, since the encode it was made from is deleted next, and the source too with
+`output.replace_source`. The source then goes only if the output reads back within
+a second, or a thousandth, of its length.
+
+A `state.json` that cannot be read is moved to `state.json.unreadable` before the
+next change is saved. It used to be overwritten, so a comma lost in a hand edit
+cost the record of every film.
 
 The one weak spot is a power cut, not a signal. Av1an rewrites `done.json` in place
 after each chunk (`File::create` then `write_all`, with no rename), so losing power

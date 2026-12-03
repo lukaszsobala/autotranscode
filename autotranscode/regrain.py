@@ -42,7 +42,7 @@ from .config import Config
 from .probe import MediaInfo, probe
 from .state import Ledger, Record
 from .tools import Toolchain
-from .util import CommandError, human_duration, human_size, log, run
+from .util import CommandError, flush, human_duration, human_size, log, run
 
 # Track tags a remux must carry over (a "-eng" style suffix aside).
 KEPT_TAGS = {"language", "title", "filename", "mimetype", "handler_name"}
@@ -316,6 +316,16 @@ def _film_stamp(output: Path, index: int) -> dict[str, int]:
     return {"size": film.st_size, "mtime_ns": film.st_mtime_ns, "track": index}
 
 
+def stopped_in(work: Path, output: Path) -> bool:
+    """Whether `work` holds a regrain of `output`, as that film is now, that a rerun
+    would take up."""
+    try:
+        note = json.loads((work / VIDEO_NOTE).read_text(encoding="utf-8"))
+        return note == _film_stamp(output, note["track"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def take_apart(chain: Toolchain, output: Path, found: list[Track], film: Track,
                work: Path) -> tuple[Path, Path | None]:
     """The film `output` in two, in the work directory, in one read of it: its
@@ -379,6 +389,7 @@ def put_back(new: Path, output: Path) -> None:
         shutil.copyfile(new, part)
         if part.stat().st_size != size:
             raise OSError(f"{part}: {part.stat().st_size} bytes written of {size}")
+        flush(part)
         os.replace(part, output)
     except BaseException:
         part.unlink(missing_ok=True)
@@ -455,6 +466,7 @@ def regrain_one(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
                             notes(text, work))
             check(chain, output, part, old_video=video)
             if part.parent == output.parent:
+                flush(part)
                 os.replace(part, output)
             else:
                 put_back(part, output)
