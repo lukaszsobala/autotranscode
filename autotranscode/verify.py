@@ -415,6 +415,9 @@ def _has_decoder(chain: Toolchain, method: str, video: _Video, grain: bool) -> b
         return False
     if method == "qsv":
         return f"{video.codec}_qsv" in chain.decoders
+    if method == "vulkan":
+        # ffmpeg decodes a codec the driver lacks in software, which the check passes.
+        return video.codec in chain.vulkan_codecs
     if method != "rkmpp":
         return True
     # av1_rkmpp has no way to leave film grain off, and grain on is ruled out above.

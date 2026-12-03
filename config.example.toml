@@ -32,11 +32,14 @@ nice = 10
 
 # Hardware decoding for the passes autotranscode runs itself (scene cuts, the
 # grain estimate and calibration, verify); Av1an and the encoder always decode in
-# software. "auto" tries rkmpp (Rockchip), cuda (NVIDIA), qsv (Intel), vaapi (AMD,
-# and Intel where qsv will not do) and videotoolbox (macOS), whichever this ffmpeg
-# has and whose device opens, in that order, and uses one for a film only after a
-# stretch of it decoded exactly as software decodes it. "off" decodes in software;
-# a name tries only that one.
+# software. "auto" tries rkmpp (Rockchip), cuda (NVIDIA), vulkan (Intel), qsv
+# (Intel), vaapi (AMD, and Intel where qsv will not do) and videotoolbox (macOS),
+# whichever this ffmpeg has and whose device opens, in that order, and uses one for
+# a film only after a stretch of it decoded exactly as software decodes it. "off"
+# decodes in software; a name tries only that one.
+#
+# vulkan on Intel needs ANV_DEBUG=video-decode in the environment autotranscode is
+# started in; it cannot be set here. See "Vulkan on Intel" in the README.
 hardware_decode = "auto"
 
 [paths]

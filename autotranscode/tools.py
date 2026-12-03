@@ -71,6 +71,11 @@ class Toolchain:
     # Rockchip MPP decoders ("h264_rkmpp", "av1_rkmpp"...), when the video engine
     # can be opened.
     rkmpp_decoders: set[str] = field(default_factory=set)
+    # The codecs the Vulkan driver decodes ("h264", "hevc", "av1"), and whether the
+    # device ffmpeg takes is an Intel one. Intel's driver offers none unless the
+    # environment has ANV_DEBUG=video-decode. See _vulkan_video.
+    vulkan_codecs: set[str] = field(default_factory=set)
+    vulkan_intel: bool = False
     # The hardware decoders worth trying here, in order (config.HARDWARE_DECODERS,
     # less those the build or the machine lacks, less what machine.hardware_decode
     # rules out). verify.decode_args uses one for a film only where it gives
@@ -183,15 +188,41 @@ def _device_opens(ffmpeg: str, method: str) -> bool:
         return False
 
 
+# Vulkan's decoding extensions, by ffmpeg's names for the codecs.
+VULKAN_EXTENSIONS = {"h264": "VK_KHR_video_decode_h264", "hevc": "VK_KHR_video_decode_h265",
+                     "av1": "VK_KHR_video_decode_av1"}
+
+
+def _vulkan_video(ffmpeg: str) -> tuple[set[str], bool]:
+    """The codecs decoded by the Vulkan device ffmpeg takes, and whether it is Intel's.
+
+    That the device opens says nothing: it does with no video decoding at all, and
+    ffmpeg then decodes H.264 and HEVC in software without failing. That passes the
+    per-film check, and would keep QSV and VA-API from being tried. ffmpeg names the
+    extensions it turns on at -v verbose."""
+    said = _capture([ffmpeg, "-hide_banner", "-v", "verbose", "-init_hw_device", "vulkan=hw",
+                     "-f", "lavfi", "-i", "nullsrc=s=64x64:d=0.04", "-frames:v", "1",
+                     "-f", "null", "-"])
+    on = set(re.findall(r"Using device extension (\S+)", said))
+    device = re.search(r"Device \d+ selected: (.*)", said)
+    return ({codec for codec, name in VULKAN_EXTENSIONS.items() if name in on},
+            device is not None and "Intel" in device[1])
+
+
 def _hardware_decode(setting: str, chain: Toolchain) -> tuple[str, ...]:
     """The hardware decoders to try, in order: those this ffmpeg was built with
     whose device the machine has and can open. A build lists cuda and vaapi
-    whatever the machine; trying one without its device would fail on every film."""
+    whatever the machine; trying one without its device would fail on every film.
+
+    "auto" leaves Vulkan out on GPUs other than Intel's. It has not been run there,
+    another driver may offer it unasked, and the per-film check does not show a
+    decoder that goes wrong only with several decodes at once, as av1_rkmpp did."""
     if setting == "off":
         return ()
     present = {
         "rkmpp": bool(chain.rkmpp_decoders),
         "cuda": "cuda" in chain.hwaccels and os.path.exists(NVIDIA_DEVICE),
+        "vulkan": bool(chain.vulkan_codecs) and (chain.vulkan_intel or setting == "vulkan"),
         # QSV's device opens only on Intel.
         "qsv": "qsv" in chain.hwaccels and any(Path(DRI_DIR).glob("renderD*")),
         "vaapi": "vaapi" in chain.hwaccels and any(Path(DRI_DIR).glob("renderD*")),
@@ -199,7 +230,7 @@ def _hardware_decode(setting: str, chain: Toolchain) -> tuple[str, ...]:
     }
     return tuple(name for name in HARDWARE_DECODERS
                  if present[name] and setting in {"auto", name}
-                 and (name == "rkmpp" or _device_opens(chain.ffmpeg, name)))
+                 and (name in {"rkmpp", "vulkan"} or _device_opens(chain.ffmpeg, name)))
 
 
 def _rockchip_video_engine() -> bool:
@@ -284,6 +315,8 @@ def detect(cfg: Config) -> Toolchain:
     chain.rkmpp_decoders = {
         name for name in chain.decoders if name.endswith("_rkmpp")
     } if _rockchip_video_engine() else set()
+    if "vulkan" in chain.hwaccels:
+        chain.vulkan_codecs, chain.vulkan_intel = _vulkan_video(ffmpeg)
     chain.hardware_decode = _hardware_decode(cfg.machine.hardware_decode, chain)
     chain.filters = {
         parts[1]
@@ -535,6 +568,9 @@ def describe(chain: Toolchain) -> str:
         f"hwaccels    {', '.join(sorted(chain.hwaccels)) or 'none'}  (this ffmpeg's)",
         f"rkmpp       {', '.join(sorted(chain.rkmpp_decoders)) or 'none'}  "
         f"(needs {MPP_DEVICE})",
+        f"vulkan      {', '.join(sorted(chain.vulkan_codecs)) or 'none'}  "
+        "(codecs the Vulkan driver decodes; Intel's needs ANV_DEBUG=video-decode "
+        "in the environment)",
         f"hw decode   {', '.join(chain.hardware_decode) or 'none'}  (tried in this order "
         "for scene cuts, grain and verify, per film, kept where it gives software's "
         "frames exactly; Av1an and the encoder decode in software)",

@@ -6182,10 +6182,54 @@ class TestHardwareDecode(unittest.TestCase):
         self.assertEqual(self.chain_with("auto", both), ())
         self.assertEqual(self.chain_with("qsv", both, {"dri"}), ("qsv",))
 
+    def test_vulkan_comes_before_qsv_where_the_driver_decodes(self):
+        three = {"vulkan", "qsv", "vaapi"}
+        self.assertEqual(self.chain_with("auto", three, {"dri"}, vulkan={"h264"}),
+                         ("vulkan", "qsv", "vaapi"))
+        # Without ANV_DEBUG=video-decode the device opens and decodes nothing.
+        self.assertEqual(self.chain_with("auto", three, {"dri"}), ("qsv", "vaapi"))
+        self.assertEqual(self.chain_with("vulkan", three, {"dri"}), ())
+
+    def test_vulkan_on_another_gpu_only_when_asked_for(self):
+        both = {"vulkan", "vaapi"}
+        self.assertEqual(self.chain_with("auto", both, {"dri"}, vulkan={"h264"}, intel=False),
+                         ("vaapi",))
+        self.assertEqual(self.chain_with("vulkan", both, {"dri"}, vulkan={"h264"}, intel=False),
+                         ("vulkan",))
+
+    def test_vulkan_only_for_the_codecs_the_driver_has(self):
+        # ffmpeg would decode HEVC in software here, and that would pass the check.
+        chain = make_chain(decoders={"hevc_qsv"}, vulkan_codecs={"h264"},
+                           hardware_decode=("vulkan", "qsv"))
+        _, patch = self.sums()
+        with patch:
+            self.assertEqual(decode_with(chain, "h264", matching=False),
+                             ["-xerror", "-hwaccel", "vulkan"])
+            self.assertEqual(decode_with(chain, "hevc", matching=False),
+                             ["-xerror", "-c:v", "hevc_qsv"])
+
+    def test_vulkan_codecs_are_read_from_what_ffmpeg_turns_on(self):
+        device = "[Vulkan @ 0x5] Device 0 selected: {} (integrated) (0x64a0)\n"
+        extension = "[Vulkan @ 0x5] Using device extension VK_KHR_{}\n"
+        listed = "[Vulkan @ 0x5]     0: Intel(R) Graphics (LNL) (integrated) (0x64a0)\n"
+        video = "".join(map(extension.format, ("video_decode_queue", "video_decode_h264",
+                                               "video_decode_h265", "video_decode_vp9")))
+        for said, expected in (
+                (device.format("Intel(R) Graphics (LNL)") + video, ({"h264", "hevc"}, True)),
+                (device.format("Intel(R) Graphics (LNL)") + extension.format("push_descriptor"),
+                 (set(), True)),
+                # An Intel GPU listed, and another one taken.
+                (listed + device.format("AMD Radeon") + video, ({"h264", "hevc"}, False)),
+                ("Device creation failed: -1.\n", (set(), False))):
+            with unittest.mock.patch.object(tools, "_capture", return_value=said):
+                self.assertEqual(tools._vulkan_video("ffmpeg"), expected)
+
     def chain_with(self, setting: str, hwaccels: set[str], devices: set[str] = frozenset(),
                    rkmpp: set[str] = frozenset(),
-                   opens: set[str] = frozenset(config.HARDWARE_DECODERS)) -> tuple[str, ...]:
-        chain = make_chain(hwaccels=hwaccels, rkmpp_decoders=set(rkmpp))
+                   opens: set[str] = frozenset(config.HARDWARE_DECODERS),
+                   vulkan: set[str] = frozenset(), intel: bool = True) -> tuple[str, ...]:
+        chain = make_chain(hwaccels=hwaccels, rkmpp_decoders=set(rkmpp),
+                           vulkan_codecs=set(vulkan), vulkan_intel=intel)
         with tempfile.TemporaryDirectory() as tmp:
             dri = Path(tmp) / "dri"
             dri.mkdir()

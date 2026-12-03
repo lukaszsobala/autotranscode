@@ -356,15 +356,40 @@ place.
 The encode runs on the CPU. The passes autotranscode runs itself (scene cuts,
 the grain estimate and calibration, `verify`) decode H.264, HEVC and AV1 on
 hardware where that gives exactly software's frames: Rockchip's decoders, NVIDIA
-(NVDEC), Intel (Quick Sync, then VA-API), AMD (VA-API), and Apple
-(VideoToolbox). Each film is checked before its decoder is used: three
+(NVDEC), Intel (Vulkan if turned on, then Quick Sync, then VA-API), AMD (VA-API),
+and Apple (VideoToolbox). Each film is checked before its decoder is used: three
 stretches are decoded both ways and compared frame by frame. A film that
 differs, or that the hardware cannot decode, goes to the next decoder, or to
 software. So does one whose hardware decode fails part way where software's
 does not, and the failed work is done again in software.
-Rockchip's AV1 decoder is used only with film grain on, and not at the frame
-widths it gets wrong. `doctor` lists the decoders it will try;
+Rockchip's AV1 decoder is not used. `doctor` lists the decoders it will try;
 `machine.hardware_decode = "off"` turns this off.
+
+### Vulkan on Intel
+
+Vulkan copies decoded frames back to memory faster than Quick Sync does, but
+Mesa's Intel driver offers video decoding only when the environment has
+`ANV_DEBUG=video-decode`. autotranscode does not set it for you. To turn it on:
+
+- **For one run:** `ANV_DEBUG=video-decode autotranscode run /media/films`
+- **For your shell:** add `export ANV_DEBUG=video-decode` to `~/.profile`
+  (or `~/.bashrc`, `~/.zshrc`).
+- **For your whole login, with systemd:** put the line `ANV_DEBUG=video-decode`
+  in `~/.config/environment.d/anv-video-decode.conf`, then log out and in. Every
+  program you start gets it, video players and browsers too.
+- **For a systemd service:** `Environment=ANV_DEBUG=video-decode` under
+  `[Service]`. A cron job needs the line `ANV_DEBUG=video-decode` in the crontab.
+
+If `ANV_DEBUG` is set to something already, add to it with a comma:
+`ANV_DEBUG=no-sparse,video-decode`.
+
+Check with `autotranscode doctor`: `vulkan` should list `av1, h264, hevc`, or
+those your GPU decodes, and `hw decode` should start with `vulkan`. If `vulkan`
+says `none`, the variable did not reach autotranscode, or the driver cannot
+decode video. To turn it off again, unset the variable.
+
+On other GPUs Vulkan is untested, and used only with
+`machine.hardware_decode = "vulkan"`.
 
 ## Dolby Vision
 
