@@ -194,6 +194,18 @@ def finish(work: Path) -> None:
     _save(work / FINGERPRINT, {**noted, "finished": (work / ENCODED).stat().st_size})
 
 
+def expect(work: Path, coming: Path) -> None:
+    """Note that `coming` is about to take the finished encode's place. Until `finish`
+    is called again either of them counts as whole, so a stop between the two steps
+    does not cost the encode."""
+    noted = fingerprint(work)
+    if noted is None or not finished(work):
+        return
+    flush(coming)
+    _save(work / FINGERPRINT, {**noted, "finished": [(work / ENCODED).stat().st_size,
+                                                     coming.stat().st_size]})
+
+
 def unfinish(work: Path) -> None:
     """Take the note back: the encode is no use, and a rerun is to make it again."""
     if noted := fingerprint(work):
@@ -203,9 +215,11 @@ def unfinish(work: Path) -> None:
 
 def finished(work: Path) -> bool:
     """Whether `work` holds a whole encode, with only the grain and mux to come."""
-    size = (fingerprint(work) or {}).get("finished")
+    noted = (fingerprint(work) or {}).get("finished")
+    sizes = noted if isinstance(noted, list) else [noted]       # two: see `expect`
     try:
-        return bool(size) and (work / ENCODED).stat().st_size == size
+        size = (work / ENCODED).stat().st_size
+        return size > 0 and size in sizes
     except OSError:
         return False
 

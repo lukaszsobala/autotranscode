@@ -1342,9 +1342,13 @@ rerun, before anything else:
 
 A finished encode follows the same rules, except that the file Av1an was reading
 may be gone. It keeps the scene list it was cut by, whatever the scene settings
-are now, since its grain is drawn scene by scene. One whose frames turn out not to
-be the source's is not kept, and one that is damaged but of the right size goes
-with `clean --all`.
+are now, since its grain is drawn scene by scene. `encode.json` holds its size in
+bytes, so one cut short is made again, and every run compares its length with the
+source's (`encode.keep_source_timing`). One whose frames turn out not to be the
+source's, or that ffprobe cannot read, is not kept. While the source's frame times
+are being put into it, both the old and the new file's sizes are noted, so a stop
+between the two keeps it. One damaged further in, but of the right size and length,
+goes with `clean --all`.
 
 Staging does not change the work directory, the output path or the ledger entry,
 so switching it on or off keeps half-finished work for as long as the file it was

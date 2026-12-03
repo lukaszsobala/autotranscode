@@ -3545,6 +3545,62 @@ class TestSourceTiming(unittest.TestCase):
                 self.assertRaises(ValueError):
             encode.keep_source_timing(info, Path("/w/encoded.mkv"), make_chain(), Path("/w"))
 
+    def _timed(self, work: Path, *results: object) -> None:
+        """keep_source_timing with ffprobe's answers, or its failures, in order."""
+        answers = [util.Completed([], 0, r, "", 0.0) if isinstance(r, str) else r
+                   for r in results]
+        with unittest.mock.patch.object(encode, "run", side_effect=answers):
+            encode.keep_source_timing(make_info(video_duration=124.07), work / resume.ENCODED,
+                                      make_chain(mkvmerge="/m/mkvmerge"), work)
+
+    def test_an_encode_that_cannot_be_read_is_of_no_use(self):
+        # It passed for one of the right length, and stayed noted as finished.
+        broken = util.CommandError(["ffprobe"], 1, "Invalid data found when processing input")
+        for answers in ((broken,), ("N/A", broken), ("N/A", "N/A"), ("", "0")):
+            with self.subTest(answers=answers), self.assertRaises(encode.FramesLost):
+                self._timed(Path("/w"), *answers)
+
+    def test_a_stop_while_it_is_read_is_not_held_against_it(self):
+        for answers in ((util.CommandError(["ffprobe"], -15, ""),),
+                        ("N/A", util.CommandError(["ffprobe"], -2, ""))):
+            with self.subTest(answers=answers), self.assertRaises(util.CommandError):
+                self._timed(Path("/w"), *answers)
+
+    def test_a_stop_as_the_retimed_encode_takes_its_place_keeps_it(self):
+        replace_file = os.replace
+        for after in (False, True):
+            with self.subTest(after=after), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                encoded = work / resume.ENCODED
+                encoded.write_bytes(b"e" * 4096)
+                (work / resume.FINGERPRINT).write_text("{}")
+                resume.finish(work)
+
+                def stop(src, dst, after=after, encoded=encoded):
+                    if Path(dst) != encoded:
+                        return replace_file(src, dst)
+                    if after:
+                        replace_file(src, dst)
+                    raise KeyboardInterrupt
+
+                def merge(argv, work=work):
+                    if argv[0] != "/m/mkvmerge":
+                        return util.Completed(argv, 0, "111.65", "", 0.0)
+                    (work / "retimed.mkv").write_bytes(b"t" * 5000)
+                    return util.Completed(argv, 0, "", "", 0.0)
+
+                with unittest.mock.patch.object(encode, "run", side_effect=merge), \
+                        unittest.mock.patch.object(encode, "frame_times", return_value=[0.0]), \
+                        unittest.mock.patch.object(encode, "_frame_count", return_value=1), \
+                        unittest.mock.patch.object(encode.os, "replace", stop), \
+                        self.assertRaises(KeyboardInterrupt):
+                    encode.keep_source_timing(make_info(video_duration=124.07), encoded,
+                                              make_chain(mkvmerge="/m/mkvmerge"), work)
+                self.assertEqual(encoded.stat().st_size, 5000 if after else 4096)
+                self.assertTrue(resume.finished(work))
+                encoded.write_bytes(b"t" * 4500)
+                self.assertFalse(resume.finished(work), "cut short")
+
 
 class TestWorkers(unittest.TestCase):
     """How many encodes run at once: as many as the cores keep busy and the free
