@@ -550,6 +550,12 @@ above 26.8. The little cores do not pay: they already carry the decoders at abou
 while slowing the four on the big cores from 25 to 21: 104 frames/s in all
 against 100.
 
+On x86 without hyper-threading the slower cores do pay. On a Core Ultra 7 258V (4
+P-cores, 4 E-cores), one process per core on all eight gave 323 frames/s at 1080p
+and 54 at 4K on QSV; four on the P-cores alone were 20% and 19% slower, and 9%
+with software decoding. Ten or twelve processes gained 4% at most. CPUs with
+hyper-threading, where this means a process per thread, have not been tested.
+
 **Scene cuts.** Av1an decodes in software, and the detector itself barely uses a
 second thread. Film A, 1080p H.264:
 
