@@ -74,7 +74,7 @@ become Opus (`audio.mode`).
 
 **Some files are skipped:**
 
-- files already in AV1, shorter than a minute, or already compressed very hard;
+- files already in AV1, or already compressed very hard;
 - files that would come out less than 10% or 100 MiB smaller. This is checked early
   in the encode, so it does not cost the whole run;
 - files whose output exists already. Nothing is overwritten.
@@ -108,21 +108,45 @@ to look at first:
 
 ## Docker
 
-The image holds the same tools, for amd64 and arm64.
+The image holds the same tools, and you build it yourself, on amd64 or arm64. Run
+these in the checkout:
 
 ```bash
-cp .env.example .env              # then set CONFIG_DIR, DATA_DIR, LIBRARY, TZ, UID and GID
-cp config.example.toml /your/config/dir/autotranscode.toml   # the CONFIG_DIR in .env
+cp .env.example .env              # then fill it in: folders, time zone, user, hardware
+cp config.example.toml /srv/autotranscode/config/autotranscode.toml   # into your CONFIG_DIR
 docker compose build              # tens of minutes
 docker compose run --rm autotranscode doctor
 docker compose run --rm -d --name transcode autotranscode run /media/videos
+docker logs -f transcode          # watch it
 docker stop transcode             # like Ctrl-C; run it again to resume
 ```
 
-`LIBRARY` is your videos' folder, and has the same path inside the container.
-`DATA_DIR` holds work in progress, so give it room. Leave the tools under `[paths]` as
-they are. To decode on hardware, add `-f compose.yaml -f compose.vaapi.yaml` (Intel or
-AMD GPU) or `-f compose.yaml -f compose.rk3588.yaml` (RK3588) after `docker compose`.
+The folders are set in `.env`. They have to exist, and your user has to be able to
+write to them:
+
+| In `.env` | For example | In the container | Holds |
+|---|---|---|---|
+| `LIBRARY` | `/media/videos` | the same path | Your videos. Encodes go next to them by default |
+| `CONFIG_DIR` | `/srv/autotranscode/config` | `/config` | `autotranscode.toml` |
+| `DATA_DIR` | `/srv/autotranscode/data` | `/data` | Work in progress and the record of what is done. Keep it, on a fast disk with room |
+| `OUTPUT_DIR` (optional) | `/media/transcodes` | `/transcodes` | Finished encodes, if you want them apart |
+| `STAGING_DIR` (optional) | `/mnt/ssd/staging` | `/staging` | Working copies, for a library on a NAS or a slow disk. Room for 1.5 times your largest video |
+
+The two optional folders are used once `autotranscode.toml` names them, by their path
+in the container:
+
+```toml
+[output]
+directory = "/transcodes"
+
+[staging]
+enabled = true
+directory = "/staging"
+```
+
+The example configuration has these sections already, so change the lines there. Leave
+`paths` as it is. To decode on hardware, remove the `#` from the `COMPOSE_FILE` line
+for your machine in `.env`.
 
 ## Hardware decoding
 

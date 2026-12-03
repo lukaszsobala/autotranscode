@@ -1069,8 +1069,8 @@ autotranscode does not set `ANV_DEBUG=video-decode` for you. To set it:
   browsers too. SSH logins do not: set it for your shell, as above.
 - **For a systemd service:** `Environment=ANV_DEBUG=video-decode` under
   `[Service]`. A cron job needs the line `ANV_DEBUG=video-decode` in the crontab.
-- **In Docker:** set `ANV_DEBUG=video-decode` in `.env`, and use
-  `compose.vaapi.yaml`.
+- **In Docker:** set `ANV_DEBUG=video-decode` in `.env`, and the `COMPOSE_FILE` line
+  for Intel there.
 
 If `ANV_DEBUG` is set to something already, add to it with a comma:
 `ANV_DEBUG=no-sparse,video-decode`.
