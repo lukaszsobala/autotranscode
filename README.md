@@ -8,7 +8,8 @@ recordings. One without grain is encoded the same way and gets none.
 
 - **Your originals stay.** `video.mkv` becomes `video.av1.mkv` beside it.
 - **You can stop at any time** and run the same command again to carry on.
-- **It is slow.** The encode runs on the CPU, and takes hours per video.
+- **It takes time.** The encode runs on the CPU at a slow preset. How long depends on
+  the CPU and on the video's length and resolution.
 
 ## Install
 
@@ -61,8 +62,12 @@ own options.
 | 1080p web release | 1.2 GB | 0.7 GB | 40% |
 
 These are whole files, audio and subtitles included. Web releases are compressed
-hard already and save the least. A feature-length 1080p film takes about 7 hours on an
-RK3588 board.
+hard already and save the least.
+
+**Time** depends mostly on the CPU, the resolution and the length. A feature-length
+1080p film takes 2 hours or less on a recent laptop CPU (Core Ultra 7 258V), and about 7
+on a small ARM board (RK3588). 4K takes longer, and a short video less. `estimate`
+projects it for your own machine and files, from short excerpts.
 
 **Audio and subtitles** are kept. Efficient audio is copied, and TrueHD, DTS and PCM
 become Opus (`audio.mode`).
