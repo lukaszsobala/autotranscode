@@ -4746,6 +4746,89 @@ class TestStopAfterTheEncode(unittest.TestCase):
                 self.work.mkdir()
         self.assertEqual(self.encodes, 2)
 
+    def _kept_denoised(self, **grain_settings: object) -> None:
+        """A denoised encode, finished; then these settings, and `continue`."""
+        self.cfg.library.on_changed_settings = "continue"
+        self.cfg.grain.denoise_before_encode = True
+        report = GrainReport(38.0, [38.0], [1.0], grainy=True, denoise_filter="hqdn3d=1:1:6:6")
+        with unittest.mock.patch.object(grain, "measure", return_value=report), \
+                self.assertRaises(KeyboardInterrupt):
+            self._run()
+        for name, value in grain_settings.items():
+            setattr(self.cfg.grain, name, value)
+        self.grain.side_effect = lambda _read, base, *_args: (base, None)
+        self.grain.reset_mock()
+
+    def test_a_denoised_encode_gets_its_grain_back_with_grain_turned_off_since(self):
+        self._kept_denoised(mode="never")
+        with unittest.mock.patch.object(pipeline.pydeps, "ensure_texture") as numpy, \
+                unittest.mock.patch.object(pipeline, "_keep_scenes") as keep:
+            self.assertEqual(self._run().status, "done")
+        self.assertEqual(self.grain.call_args.args[4].grain.mode, "always")
+        numpy.assert_called_once()
+        self.assertTrue(keep.call_args.args[4], "the film notes what made its grain")
+        self.assertEqual((self.encodes, self.cfg.grain.mode), (1, "never"))
+
+    def test_it_does_with_an_estimator_that_made_no_table_before_it(self):
+        self._kept_denoised(mode="never", estimator="svt")
+        with unittest.mock.patch.object(pipeline.pydeps, "ensure_texture"), \
+                unittest.mock.patch.object(pipeline, "_sampled_grain",
+                                           side_effect=lambda _read, base, *_args: (base, None)
+                                           ) as sampled:
+            self.assertEqual(self._run().status, "done")
+        sampled.assert_called_once()
+        self.grain.assert_not_called()
+
+    def test_it_fails_and_is_kept_without_the_tools_for_that(self):
+        self._kept_denoised(mode="never")
+        with unittest.mock.patch(f"{__name__}.make_chain",
+                                 return_value=make_chain(svtfg=None)), \
+                self.assertRaisesRegex(ValueError, "SvtFgEssential"):
+            self._run()
+        self.assertTrue(resume.finished(self.work))
+
+    def test_an_encode_not_denoised_gets_no_grain_with_grain_off(self):
+        self.cfg.grain.mode = "never"
+        self.assertEqual(self._run().status, "done")
+        self.grain.assert_not_called()
+
+    def test_the_source_is_compared_as_the_kept_encode_was_filtered(self):
+        self.cfg.library.on_changed_settings = "continue"
+        self.cfg.encode.deinterlace = "tff"
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        self.cfg.encode.deinterlace = "bff"
+        for answer, parity in (("continue", "tff"), ("restart", "bff")):
+            self.cfg.library.on_changed_settings = answer
+            if answer == "restart":
+                self.cfg.encode.crf += 1
+            with self.assertRaises(KeyboardInterrupt):
+                self._run()
+            used = encode.deinterlace_filter(self.info, self.grain.call_args.args[4])
+            self.assertIn(f"parity={parity}", used, answer)
+        self.assertEqual(self.encodes, 2)
+
+    def test_a_command_s_filters_come_back_as_settings(self):
+        info = make_info(pix_fmt="yuv422p10le", field_order="bb")
+        dolby = make_info(dolby_vision=probe.DolbyVision(profile=5, bl_present=True))
+        self.assertEqual(dolby.base_layer, "none")
+        made = config.Config()
+        made.dolby_vision.profile5 = "tonemap-sdr"
+        made.dolby_vision.tonemap_algorithm = "hable"
+        made.dolby_vision.tonemap_desat = 0.25
+        made.dolby_vision.tonemap_peak = 4.0
+        for mode in ("off", "auto", "tff", "bff"):
+            made.encode.deinterlace = mode
+            for film in (info, dolby):
+                argv = encode.build_command(film, Path("/o.mkv"), make_chain(), made, Path("/t"),
+                                            "hqdn3d=1:1:6:6,nlmeans=s=2")
+                now = config.Config()
+                now.encode.deinterlace = "tff"
+                used = encode.as_filtered(now, resume.flags(argv)["-f"])
+                for of in (encode.deinterlace_filter, encode.dovi_tonemap_filter):
+                    self.assertEqual(of(film, used), of(film, made), mode)
+                self.assertEqual(now.encode.deinterlace, "tff", "left alone")
+
     def test_the_denoise_is_told_from_the_other_filters(self):
         info = make_info(pix_fmt="yuv422p10le", field_order="tt")
         self.cfg.encode.deinterlace = "auto"

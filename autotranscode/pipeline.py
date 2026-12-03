@@ -36,6 +36,7 @@ from . import (
     grain,
     mux,
     progress,
+    pydeps,
     resume,
     scenegrain,
     scenes,
@@ -946,11 +947,27 @@ def _transcode(
         raise Postponed(postponed)
     # From the command: a film finished with the settings it was started with may be
     # denoised where these would not, or the other way round.
-    denoise = encode.denoise_in(resume.flags(argv)["-f"])
-    # For the grain steps after the encode. Calibration may otherwise judge that
-    # the encode kept enough texture and add no grain, which a denoised encode
-    # never has. Only there: the ledger's settings key comes from `cfg`.
-    grain_cfg = replace(cfg, grain=replace(cfg.grain, mode="always")) if denoise else cfg
+    filters = resume.flags(argv)["-f"]
+    denoise = encode.denoise_in(filters)
+    # For the grain steps after the encode, which compare it with the source.
+    # Calibration may otherwise judge that the encode kept enough texture and add no
+    # grain, which a denoised encode never has. Only there: the ledger's settings
+    # key comes from `cfg`.
+    grain_cfg = encode.as_filtered(cfg, filters)
+    if denoise:
+        grain_cfg = replace(grain_cfg, grain=replace(cfg.grain, mode="always"))
+        if cfg.grain.mode == "never":
+            # tools.require does not ask for these with grain.mode "never".
+            needed = {"grav1synth": chain.grav1synth}
+            if cfg.grain.estimator == "svtfg":
+                needed["SvtFgEssential"] = chain.svtfg
+            if missing := [name for name, path in needed.items() if not path]:
+                raise ValueError("its encode was started denoised, and putting the grain back "
+                                 f"needs {' and '.join(missing)}, not found here")
+            log.info("  its encode was started denoised, so its grain is put back, though "
+                     "grain.mode is \"never\" now")
+            pydeps.ensure_texture(grain_cfg)
+    whole_film = grain_cfg.grain.estimator == "svtfg" and grain_cfg.grain.mode != "never"
     scenes.prepare(read, chain, cfg, work)
     if resume.finished(work):
         log.info("  encode kept from an earlier run")
@@ -990,6 +1007,9 @@ def _transcode(
             log.info("  film grain applied from table")
         else:
             log.info("  the encode kept all the source's fine texture; no grain added")
+    elif denoise:
+        # Kept from a run with other settings; these made no table before it.
+        video, table = _sampled_grain(read, encoded, chain, grain_cfg, work)
 
     # When staging, mux locally rather than onto the destination disk. The result
     # only moves once it has earned its place, so an encode that fails the size
@@ -1003,7 +1023,7 @@ def _transcode(
     muxed = staged_out if staged_out is not None else final.with_name(final.name + ".part")
     muxed.unlink(missing_ok=True)
     mux.mux(video, read, muxed, chain, cfg)
-    _keep_scenes(scene_list, muxed, chain, work, grain_method(cfg, chain),
+    _keep_scenes(scene_list, muxed, chain, work, grain_method(grain_cfg, chain),
                  film_notes(info, argv, chain, work))
 
     output_bytes = muxed.stat().st_size

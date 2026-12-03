@@ -11,6 +11,7 @@ import math
 import os
 import shlex
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TypeVar
 
@@ -395,6 +396,24 @@ def denoise_in(filters: str) -> str:
     others = ("bwdif=", "tonemapx=", "format=")
     return ",".join(part for part in filters.removeprefix("-vf ").split(",")
                     if not part.startswith(others))
+
+
+def as_filtered(cfg: Config, filters: str) -> Config:
+    """`cfg` with the deinterlacing and tonemapping an Av1an command's -f holds. For
+    comparing a source with an encode kept from a run with other settings: it has to
+    go through the filters the encode did."""
+    used: dict[str, dict[str, str]] = {}
+    for part in filters.removeprefix("-vf ").split(","):
+        name, _, options = part.partition("=")
+        used[name] = dict(option.split("=", 1) for option in options.split(":") if "=" in option)
+    dolby_vision = replace(cfg.dolby_vision, profile5="skip")
+    if tonemap := used.get("tonemapx"):
+        dolby_vision = replace(
+            cfg.dolby_vision, profile5="tonemap-sdr", tonemap_algorithm=tonemap["tonemap"],
+            tonemap_desat=float(tonemap["desat"]), tonemap_peak=float(tonemap["peak"]))
+    deinterlace = used.get("bwdif", {}).get("parity", "off")
+    return replace(cfg, encode=replace(cfg.encode, deinterlace=deinterlace),
+                   dolby_vision=dolby_vision)
 
 
 def scene_command(

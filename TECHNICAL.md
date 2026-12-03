@@ -1339,8 +1339,9 @@ rerun, before anything else:
   the file for now), `restart` keeping the index, `continue` with the stored flags
   put back on the command line (remembered, so a rerun does not ask again), or
   `skip`. A file left for now keeps its chunks and its staged copy. After `continue`,
-  whether the encode counts as denoised, and the settings noted in the film, come
-  from those flags too.
+  the grain step and the settings noted in the film go by those flags too: the source
+  is compared through the same deinterlacing and tonemapping, and a denoised encode
+  gets its grain back even if `grain.mode` is `never` by then.
 
 A finished encode follows the same rules, except that the file Av1an was reading
 may be gone. It keeps the scene list it was cut by, whatever the scene settings
