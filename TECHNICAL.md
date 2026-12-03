@@ -864,8 +864,23 @@ again in software, still with `-xerror`, which tells whose failure it was:
 - A frame count comes out wrong again: the source's timestamps, not the decoder.
   The failure stands and the decoders are kept.
 
+Parts running at once fail alike, and the log says so once.
+
 A stop (Ctrl-C) during the retry blames nothing. A decode that hangs is caught
 only in calibration, where each window has a time limit.
+
+**Times in the parts' Y4M.** Scene detection and the grain estimate decode a film
+in parts, found by the file's own timestamps (`-copyts`), and ffmpeg rounds a Y4M
+output's times to whole frames. One film's video starts at 21 ms, after its audio,
+which is half a frame at 23.976 fps (20.85 ms). Every frame then fell on the edge
+between two, Matroska's rounding to the millisecond tipped 43,367 of 148,688 onto
+the same one as the frame before, and `-xerror` failed each part with
+"Non-monotonic DTS; previous: 2, current: 2", in software too. The frames
+themselves were right, but the film was decoded in software from there on. Each
+part's times now count from its first frame (`setpts=PTS-STARTPTS`, after the
+selection), which leaves them a fortieth of a frame off at most. Numbering the
+frames instead (`setpts=N`) would also hide frames that come out in the wrong
+order, which `-xerror` is there to stop at (see Rockchip's below).
 
 `h264_qsv` cannot seek into an open GOP: on iHD 26.3.5 it fails with
 "video_get_buffer: image parameters invalid" when the decode starts at a

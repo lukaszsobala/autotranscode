@@ -6,6 +6,7 @@ Deliberately stdlib-only (unittest, no pytest) so this runs on a bare board:
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import dataclasses
 import hashlib
@@ -5061,7 +5062,18 @@ class TestEssentialParts(unittest.TestCase):
         argv = essential.decode_command(make_chain(), Path("/f.mkv"), [0.0, 0.04], 0.0,
                                         essential.Part(0, 2, (0,)), "bwdif", "yuv420p")
         self.assertNotIn("-ss", argv)
-        self.assertEqual(argv[argv.index("-vf") + 1], "bwdif")
+        self.assertEqual(argv[argv.index("-vf") + 1], "bwdif,setpts=PTS-STARTPTS")
+
+    def test_a_parts_times_count_from_its_first_frame(self):
+        # A video starting 21 ms in, half a frame at 23.976 fps: Y4M's whole-frame
+        # times repeated, and -xerror ended every hardware decode of it.
+        times = [0.021 + i * 1001 / 24000 for i in range(400)]
+        for start in (0, 300):
+            argv = essential.decode_command(make_chain(), Path("/f.mkv"), times, 0.0,
+                                            essential.Part(start, 400, (0,)), "", "yuv420p")
+            # Last, after the selection by the file's own times; and the order
+            # kept, which setpts=N would not, so that -xerror sees frames swapped.
+            self.assertEqual(argv[argv.index("-vf") + 1].split(",")[-1], "setpts=PTS-STARTPTS")
 
     def test_deinterlacing_comes_before_the_selection(self):
         times = [i / 25 for i in range(400)]
@@ -5558,6 +5570,11 @@ class TestHardwareDecode(unittest.TestCase):
                             "Invalid argument\n[out#0/framemd5 @ 0x6] Error muxing a packet\n")
         self.assertEqual(verify._reason(said), "frames came out of timestamp order "
                                                "(2 before 1, in the output's ticks)")
+        said = CommandError(["ffmpeg"], 234, "[vost#0:0/wrapped_avframe @ 0x5] Non-monotonic DTS; "
+                            "previous: 2, current: 2; Error submitting a packet to the muxer: "
+                            "Invalid argument\n")
+        self.assertEqual(verify._reason(said), "two frames came out at the same time "
+                                               "(2, in the output's ticks)")
         # The rest of the run takes the next decoder that passes the check.
         self.assertEqual(self.later, self.VAAPI)
 
@@ -5576,6 +5593,33 @@ class TestHardwareDecode(unittest.TestCase):
         self.assertEqual(self.later, [])
         self.assertIn("failed in software too", "\n".join(logged.output))
         self.assertNotIn("WARNING", "\n".join(logged.output))
+
+    def test_parts_failing_at_once_say_so_once(self):
+        chain, path = make_chain(hardware_decode=("cuda",)), Path("/x.mkv")
+        both = threading.Barrier(2, timeout=10)
+
+        def part() -> None:
+            tries = []
+
+            def attempt() -> None:
+                tries.append(1)
+                if len(tries) == 1:
+                    both.wait()     # both on hardware before either fails
+                if len(tries) < 3:
+                    raise CommandError(["ffmpeg"], 1, "corrupt decoded frame")
+
+            verify.with_fallback(chain, [(path, True)], attempt)
+
+        verify._decoders.clear()
+        verify._passed_over.clear()
+        video = verify._Video("hevc", "yuv420p10le", 600.0, 1920)
+        _, patch = self.sums()
+        with patch, unittest.mock.patch.object(verify, "_video", return_value=video), \
+                self.assertLogs(util.log, "INFO") as logged, \
+                concurrent.futures.ThreadPoolExecutor(2) as pool:
+            for future in [pool.submit(part) for _ in range(2)]:
+                future.result()
+        self.assertEqual(sum("failed in software too" in line for line in logged.output), 1)
 
     def test_a_frame_count_software_misses_too_is_raised(self):
         missed = essential.Mismatch("the estimate did not cover 100 frames")

@@ -127,6 +127,11 @@ def decode_command(chain: Toolchain, path: Path, times: Sequence[float], origin:
     its own timestamp, halfway past the one before: exact whatever the seek
     lands on, and whatever the frame rate does. Any deinterlacing comes before
     the selection, so its first frame has the one before to work with.
+
+    Times then count from the part's first frame. Y4M's are whole frames, and a
+    video starting half a frame in (21 ms at 23.976 fps) put every one on the edge
+    between two: Matroska's milliseconds tipped neighbours onto the same one, which
+    -xerror stops at. Not setpts=N, which would hide frames out of order.
     """
     argv = [chain.ffmpeg, "-hide_banner", "-nostats", "-v", "error",
             *verify.decode_args(chain, path, grain=True)]
@@ -137,10 +142,10 @@ def decode_command(chain: Toolchain, path: Path, times: Sequence[float], origin:
         argv += ["-noaccurate_seek", "-ss", f"{seek:.3f}"]
         filters.append(f"select=gte(t\\,{middle:.6f})")
     argv += ["-copyts", "-i", str(path), "-map", "0:v:0", "-an", "-sn", "-dn"]
-    if filters:
-        argv += ["-vf", ",".join(filters)]
-    return [*argv, "-frames:v", str(part.frames), "-fps_mode", "passthrough",
-            "-pix_fmt", pix_fmt, "-strict", "-1", "-f", "yuv4mpegpipe", "-"]
+    filters.append("setpts=PTS-STARTPTS")
+    return [*argv, "-vf", ",".join(filters), "-frames:v", str(part.frames),
+            "-fps_mode", "passthrough", "-pix_fmt", pix_fmt,
+            "-strict", "-1", "-f", "yuv4mpegpipe", "-"]
 
 
 def estimate_command(chain: Toolchain, table: Path, cuts: Path | None) -> list[str]:
@@ -205,7 +210,7 @@ def _run_part(chain: Toolchain, cfg: Config, read: MediaInfo, times: Sequence[fl
         failed, argv, detail = ((estimator, estimate, err) if estimator.returncode
                                 else (source, decode, decode_err))
         raise CommandError(argv, failed.returncode,
-                           detail.decode(errors="replace").strip()[-400:])
+                           detail.decode(errors="replace").strip())
     if not _whole(written, part.frames):
         raise Mismatch(f"frames {part.start}-{part.end}: the estimate did not cover "
                        f"{part.frames} frames (the source ends early, or its timestamps "
