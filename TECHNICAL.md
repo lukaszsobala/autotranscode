@@ -275,8 +275,10 @@ had 9, so it was calibrated on 36 frames, and its grain came out 38% strong over
 the whole excerpt (JFK's, on 28 frames, 17% weak). When the keyframes cannot fill
 the budget, each keyframe's window runs to the next keyframe instead, measuring
 every k-th frame with k set to fill it, so each stretch is decoded once. A film
-has thousands of keyframes against a budget of about a thousand windows, and
-keeps the short ones.
+whose keyframes fill the budget, about a thousand of them at 1080p and fewer
+above, keeps the short windows. One with fewer is measured the long way too, which
+decodes most of it and takes about four times as long at 1080p (see "Vulkan on
+Intel" under [Hardware](#hardware-the-encode-in-software-decoding-where-it-is-exact)).
 
 ### Grain texture
 
@@ -822,9 +824,10 @@ decode the source several times over. Each compares the source with its encode
 pixel by pixel, or finds a stretch of it by its frames' timestamps, so a decoder
 only close to software's frames would be wrong where it matters.
 `machine.hardware_decode = "auto"` tries, in order, Rockchip's decoders
-(`h264_rkmpp`, `hevc_rkmpp`), NVIDIA's (`-hwaccel cuda`), Intel's
-Quick Sync (`h264_qsv` and the rest), VA-API (AMD, and Intel after QSV) and
-VideoToolbox (macOS), each only if the build has it and its device opens. H.264,
+(`h264_rkmpp`, `hevc_rkmpp`), NVIDIA's (`-hwaccel cuda`), Vulkan video (Intel,
+where the driver offers it: "Vulkan on Intel", below), Intel's Quick Sync
+(`h264_qsv` and the rest), VA-API (AMD, and Intel after QSV) and VideoToolbox
+(macOS), each only if the build has it and its device opens. H.264,
 HEVC and AV1 are tried: their standards define the decoded picture exactly,
 where MPEG-2 and VC-1 allow decoders to differ. AV1 is decoded two ways, with
 its film grain and without it (the XPSNR and low-pass passes, and calibration's
@@ -844,9 +847,9 @@ hardware decode that seeks keeps the file's timestamps (`-copyts`), as the check
 does: counted from the seek instead, `hevc_qsv` and `h264_qsv` gave one frame
 too many at the start, which put the grain probe's windows a frame off
 software's. ffmpeg's own H.264 decoder goes to software by itself where
-`-hwaccel` cannot take a file (10-bit H.264 on Intel VA-API), so such a file
-passes the check and the log names a decoder it is not using; the frames are
-software's.
+`-hwaccel` cannot take a file (10-bit H.264 on Intel, with Vulkan or VA-API), so
+such a file passes the check and the log names a decoder it is not using; the
+frames are software's.
 
 **A decode that fails later runs again in software.** The check covers three
 stretches, and a decoder can still fail past them: a seek it cannot take, a
@@ -893,9 +896,11 @@ order, which `-xerror` is there to stop at (see Rockchip's below).
 non-IDR keyframe with no IDR frame since the start of the stream, which Blu-ray
 H.264 often has. From the start of the file it decodes those frames exactly. A
 film that is all open GOPs fails the check, and goes to VA-API, which seeks
-there correctly. One whose IDR frames happen to fall where the check seeks
+there correctly. Vulkan does too, and where it is on it comes before QSV: from 21
+starting points in an open-GOP H.264 clip, Vulkan and VA-API were exact at every
+one and QSV failed at 19. One whose IDR frames happen to fall where the check seeks
 passes it, and moves to VA-API at the first part that fails. HEVC open GOPs
-(CRA frames) decoded exactly on QSV and VA-API from every seek tried.
+(CRA frames) decoded exactly on QSV, VA-API and Vulkan from every seek tried.
 
 On an RK3588 the Rockchip decoders were checked more thoroughly before this
 existed: `h264_rkmpp` matched software on every frame of two films, and
@@ -925,7 +930,7 @@ unseen; on a film opening with identical black frames it changes nothing.
 HEVC is not affected: MPP's H.265 decoder bumps by `num_reorder_pics` and hands
 out early only the frame whose count is the next one.
 
-**On Intel, QSV comes first** because it copies frames back faster than VA-API,
+**On Intel, QSV comes before VA-API** because it copies frames back faster than VA-API,
 and a hardware decode there is not necessarily faster than software's. On a Core
 Ultra 7 258V (Lunar Lake, Linux 7.4.0-rc4, `xe` driver, jellyfin-ffmpeg 8.1.3)
 the video engine decodes 4K 10-bit HEVC or AV1 at about 420 frames/s while the
@@ -955,6 +960,60 @@ HEVC one and interlaced clips of both field orders through bwdif. Only the Y4M
 header of 8-bit video names its chroma siting otherwise, as VA-API's
 does, and SvtFgEssential's table came out the same. QSV does not decode 10-bit
 H.264, which goes on to VA-API and so to software.
+
+**Vulkan on Intel** comes before QSV where the driver offers it, since it copies
+frames back faster still. Mesa's Intel driver (ANV) offers video decoding only
+with `ANV_DEBUG=video-decode` in the environment; the README says how to set it,
+and autotranscode leaves that to the user. That the Vulkan device opens says
+nothing: without the variable it opens too, and ffmpeg then decodes H.264 and
+HEVC in software without failing, which would pass the per-film check and keep
+QSV from being tried. So the codecs are read from the device extensions ffmpeg
+turns on (`tools.vulkan_codecs`), one by one. `auto` uses Vulkan on Intel GPUs
+only, the only ones it was run on.
+
+On the same laptop (Linux 7.4.0-rc5, jellyfin-ffmpeg 8.1.3) every frame of four
+3-minute samples (1080p H.264, 4K 10-bit HEVC, and an AV1 encode of each without
+its grain) matched software's, with Mesa 26.0.8 and 26.2.4, and so did 40 decodes
+of each run eight at once. Interlaced H.264 was exact as well. Frames/s copied to
+system memory, eight decodes at once (one decode alone in brackets):
+
+| | software | VA-API | QSV | Vulkan |
+|---|---|---|---|---|
+| 1080p H.264 | 528 (578) | 829 (382) | 790 (442) | 946-976 (967-977) |
+| 4K 10-bit HEVC | 126 (105) | 145 (44) | 173 (99) | 235-247 (186-205) |
+| 1080p 10-bit AV1 | 474 (186) | 513 (96) | 675 (181) | 944-983 (206-215) |
+| 4K 10-bit AV1 | 234 (208) | 151 (31) | 177 (67) | 269-278 (89-110) |
+
+The passes were timed on those samples cut into as many parts or windows as keep
+every core busy, as a whole film does, two or three rounds of each. Scaled up to
+two hours of film, in minutes:
+
+| pass | software | QSV | Vulkan |
+|---|---|---|---|
+| scene detection, 1080p H.264 | 5.5 | 3.5 | 3.4 |
+| grain estimate, 1080p H.264 | 10.2 | 8.3 | 7.5 |
+| calibration, 1080p H.264 | 6.6 | 4.8 | 4.2 |
+| calibration, 1080p H.264, windows up to the next keyframe | 25.2 | 16.9 | 14.5 |
+| scene detection, 4K HEVC | 26.0 | 16.1 | 11.5 |
+| grain estimate, 4K HEVC | 53.2 | 44.7 | 40.9 |
+| calibration, 4K HEVC | 5.1 | 4.0 | 2.8 |
+
+Every decoder gave the same results, and Vulkan was faster than QSV in every
+round. `run` does the estimate and calibration (Av1an finds the cuts): 16.8, 13.1
+and 11.6 minutes at 1080p, 58.4, 48.7 and 43.7 at 4K. The two samples differ in
+codec as well as in size, so the table does not say which of them makes the
+difference between 1080p and 4K.
+
+XPSNR gains nothing from any of them, and is slower with the source and the
+encode both decoded on hardware: at 1080p 178 frames/s in software, 115 with QSV,
+103 with Vulkan; at 4K 40, 29 and 29. Copying is not what limits it: without the
+filter, Vulkan decodes and copies both files at 294 frames/s at 1080p and 81 at
+4K. The filter is one thread, and with the decoding gone from the CPU it ran at a
+lower clock: 3.3-3.9 GHz with software decoding, 2.6-2.8 with hardware, more of
+it on the slow cores. Pinned to a fast core it ran at 1.7 GHz and 87 frames/s at
+1080p; two busy loops on other cores brought that to 2.6-2.9 GHz and 150. That
+points to the clock the laptop picks for a mostly idle CPU ("balanced" profile),
+not to the decoder. The earlier runs above had QSV level with software here.
 
 Where AV1 decodes in software, dav1d is allowed eight frames in flight
 (`-max_frame_delay 8`): ffmpeg leaves it at 0, which libdav1d keeps low, and a
