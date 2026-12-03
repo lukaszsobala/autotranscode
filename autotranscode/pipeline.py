@@ -192,7 +192,7 @@ def under_way(sources: list[Path], cfg: Config) -> set[Path]:
     found = set()
     for source in sources:
         work = cfg.work_dir / source_digest(source)
-        if not work.is_dir():
+        if not work.is_dir() or resume.replaced(work, source):
             continue
         if (resume.finished(work) or resume.progress(work / "av1an")[0]
                 or next(work.glob("scenes-*.json"), None)
@@ -503,21 +503,24 @@ def grain_method(cfg: Config, chain: Toolchain) -> str:
     return f"{method} lag1" if cfg.grain.texture == "lag1" else method
 
 
-def film_notes(info: MediaInfo, read: MediaInfo, argv: Sequence[str], cfg: Config,
-               chain: Toolchain, work: Path) -> dict[str, object]:
+def film_notes(info: MediaInfo, argv: Sequence[str], chain: Toolchain,
+               work: Path) -> dict[str, object]:
     """What a film keeps about how it was made, beside its cuts (cuts.py): the
     encoder and its settings, the source it came from, and what grain calibration
     found. A few hundred bytes, and a few more per measured scene: enough to tell
-    later which films a setting or a fix touched, and what a deleted source was."""
-    filters = argv[list(argv).index("-f") + 1] if "-f" in argv else ""
+    later which films a setting or a fix touched, and what a deleted source was.
+
+    The settings come from `argv`, not the config: a film may be finished with the
+    ones it was started with (library.on_changed_settings)."""
+    used = resume.flags(list(argv))
     notes: dict[str, object] = {
         "encode": {
             "autotranscode": __version__,
             "date": dt.date.today().isoformat(),
             "svt_av1": chain.svtav1_version,
-            "svt_params": " ".join(encode.svt_params(read, cfg, chain)),
-            "pix_format": encode.pix_format(read, cfg),
-            "filters": filters.removeprefix("-vf "),
+            "svt_params": used["-v"],
+            "pix_format": used["--pix-format"],
+            "filters": used["-f"].removeprefix("-vf "),
         },
         "source": {
             "name": info.path.name, "bytes": info.size_bytes, "container": info.container,
@@ -923,10 +926,6 @@ def _transcode(
     denoise = (report.denoise_filter
                if (report and (table or whole_film) and cfg.grain.denoise_before_encode)
                else "")
-    # For the grain steps after the encode. Calibration may otherwise judge that
-    # the encode kept enough texture and add no grain, which a denoised encode
-    # never has. Only there: the ledger's settings key comes from `cfg`.
-    grain_cfg = replace(cfg, grain=replace(cfg.grain, mode="always")) if denoise else cfg
 
     encoded = work / resume.ENCODED
     scene_list = scenes.path(read, chain, cfg, work)
@@ -945,6 +944,13 @@ def _transcode(
     argv, postponed = resume.check(argv, info, read, cfg, work)
     if postponed:
         raise Postponed(postponed)
+    # From the command: a film finished with the settings it was started with may be
+    # denoised where these would not, or the other way round.
+    denoise = encode.denoise_in(resume.flags(argv)["-f"])
+    # For the grain steps after the encode. Calibration may otherwise judge that
+    # the encode kept enough texture and add no grain, which a denoised encode
+    # never has. Only there: the ledger's settings key comes from `cfg`.
+    grain_cfg = replace(cfg, grain=replace(cfg.grain, mode="always")) if denoise else cfg
     scenes.prepare(read, chain, cfg, work)
     if resume.finished(work):
         log.info("  encode kept from an earlier run")
@@ -998,7 +1004,7 @@ def _transcode(
     muxed.unlink(missing_ok=True)
     mux.mux(video, read, muxed, chain, cfg)
     _keep_scenes(scene_list, muxed, chain, work, grain_method(cfg, chain),
-                 film_notes(info, read, argv, cfg, chain, work))
+                 film_notes(info, argv, chain, work))
 
     output_bytes = muxed.stat().st_size
     reason = watch.shortfall(cfg, info.size_bytes, output_bytes)
@@ -1058,8 +1064,8 @@ def _transcode(
     )
 
     if cfg.output.replace_source and not whole:
-        log.warning("  source kept, though output.replace_source is on: the output is not as "
-                    "long as the source, or could not be read back")
+        log.warning("  source kept, though output.replace_source is on: the output could "
+                    "not be confirmed to be as long as the source")
     elif cfg.output.replace_source:
         source.unlink()
         log.info("  source deleted (output.replace_source is on)")
@@ -1086,10 +1092,13 @@ LENGTH_TOLERANCE = 1.0
 
 def _whole(output: Path, info: MediaInfo, chain: Toolchain) -> bool:
     """Whether `output` reads back as long as its source: asked before the source is
-    deleted. ffmpeg copies what it can of a source that fails to read partway."""
+    deleted. ffmpeg copies what it can of a source that fails to read partway. Not
+    when either gives no length (probe's 0)."""
     try:
         made = probe(output, chain)
     except (CommandError, OSError, ValueError):
+        return False
+    if made.duration <= 0 or info.duration <= 0:
         return False
     return abs(made.duration - info.duration) <= max(LENGTH_TOLERANCE, info.duration / 1000)
 
@@ -1166,7 +1175,9 @@ def _process_all(
         if (output := output_for(source, cfg, roots)).exists():
             return "with an output already in place", str(output)
         guess = ledger.guess(source, sizes)
-        if (guess and not resume.finished(_work_path(source, cfg))     # then the size is known
+        work = _work_path(source, cfg)
+        encoded = resume.finished(work) and not resume.replaced(work, source)
+        if (guess and not encoded       # then its real size is as good as known
                 and (short := watch.shortfall(cfg, guess.source_bytes, guess.projected_bytes))):
             return "estimated to save too little", f"would come out {short}"
         return None

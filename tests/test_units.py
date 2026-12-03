@@ -3883,6 +3883,13 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
 
         started = pipeline.under_way(self.files, self.cfg)
         self.assertEqual(started, {b, c})
+        # What another file of that name left is of no use to `d`.
+        replaced = self.cfg.work_dir / pipeline.source_digest(d)
+        (replaced / "av1an").mkdir(parents=True)
+        (replaced / resume.FINGERPRINT).write_text(json.dumps({"source": [65, 60.0]}))
+        (replaced / resume.ENCODED).write_bytes(b"e" * 10)
+        resume.finish(replaced)
+        self.assertEqual(pipeline.under_way(self.files, self.cfg), {b, c})
         ordered, estimated = pipeline.by_estimate(self.files, self.ledger, self.cfg,
                                                   self.chain, started)
         self.assertEqual(ordered, [b, c, d, a])
@@ -4701,6 +4708,54 @@ class TestStopAfterTheEncode(unittest.TestCase):
             (self.root / "F.av1.mkv").unlink()
             self.work.mkdir()
 
+    def test_the_source_is_kept_when_a_length_is_unknown(self):
+        known = self.info
+        for source, output in ((0.0, 0.5), (0.0, 0.0), (0.5, 0.0)):
+            self.info = replace(known, duration=source)
+            with self.assertLogs(util.log, "WARNING"):
+                self._replacing(output)
+            self.assertTrue(self.source.exists())
+            (self.root / "F.av1.mkv").unlink()
+            self.work.mkdir()
+
+    def test_a_film_finished_with_its_old_settings_is_treated_by_those(self):
+        # The grain went by the new denoise setting, and the notes by the new CRF.
+        self.cfg.library.on_changed_settings = "continue"
+        denoised = GrainReport(38.0, [38.0], [1.0], grainy=True, denoise_filter="hqdn3d=1:1:6:6")
+        for first in (True, False):
+            with self.subTest(denoised_first=first), \
+                    unittest.mock.patch.object(grain, "measure", return_value=denoised), \
+                    unittest.mock.patch.object(pipeline, "_keep_scenes") as keep:
+                self.cfg.grain.denoise_before_encode = first
+                self.cfg.encode.crf = 29.0
+                self.grain.side_effect = KeyboardInterrupt
+                with self.assertRaises(KeyboardInterrupt):
+                    self._run()
+                before = " ".join(encode.svt_params(self.info, self.cfg, make_chain()))
+                self.cfg.grain.denoise_before_encode = not first
+                self.cfg.encode.crf = 31.0
+                self.grain.side_effect = lambda _read, base, *_args: (base, None)
+                record = self._run()
+                self.assertEqual(record.denoise, "hqdn3d=1:1:6:6" if first else "")
+                self.assertEqual(self.grain.call_args.args[4].grain.mode,
+                                 "always" if first else self.cfg.grain.mode)
+                notes = keep.call_args.args[5]["encode"]
+                self.assertEqual(notes["svt_params"], before)
+                self.assertEqual(notes["filters"], record.denoise)
+                (self.root / "F.av1.mkv").unlink()
+                self.work.mkdir()
+        self.assertEqual(self.encodes, 2)
+
+    def test_the_denoise_is_told_from_the_other_filters(self):
+        info = make_info(pix_fmt="yuv422p10le", field_order="tt")
+        self.cfg.encode.deinterlace = "auto"
+        for denoise in ("", "hqdn3d=1:1:6:6", "nlmeans=s=2,atadenoise"):
+            argv = encode.build_command(info, Path("/o.mkv"), make_chain(), self.cfg, Path("/t"),
+                                        denoise)
+            self.assertIn("bwdif", resume.flags(argv)["-f"])
+            self.assertEqual(encode.denoise_in(resume.flags(argv)["-f"]), denoise)
+        self.assertEqual(encode.denoise_in(""), "")
+
     def test_the_output_is_on_the_disk_before_its_source_and_encode_go(self):
         steps: list[str] = []
         real = util.flush
@@ -4838,6 +4893,14 @@ class TestClean(unittest.TestCase):
         with unittest.mock.patch.object(pipeline, "process_one",
                                         lambda path, *_a, **_k: ran.append(path) or
                                         Record(str(path), "done")):
+            pipeline.process_all([source], self.chain, self.cfg, self.ledger)
+            self.assertEqual(ran, [source])
+            # An encode of the file that was there before says nothing of this one.
+            self.ledger = Ledger(self.root / "other.json")
+            self.ledger.record_guess(source, Guess(str(source), 100, 99, 60.0, 30.0,
+                                                   pipeline.size_key(self.cfg, self.chain)))
+            (work / resume.FINGERPRINT).write_text(json.dumps({"source": [101, 60.0]}))
+            resume.finish(work)
             pipeline.process_all([source], self.chain, self.cfg, self.ledger)
         self.assertEqual(ran, [source])
 
@@ -6608,14 +6671,14 @@ class TestRegrainScenes(unittest.TestCase):
         argv = encode.build_command(info, Path("/o.mkv"), make_chain(), config.Config(),
                                     Path("/w"))
         with tempfile.TemporaryDirectory() as tmp:
-            notes = pipeline.film_notes(info, info, argv, config.Config(), make_chain(),
-                                        Path(tmp))
+            notes = pipeline.film_notes(info, argv, make_chain(), Path(tmp))
             self.assertNotIn("calibration", notes)
             grain.keep_calibration(Path(tmp), (0.9, 1.0, 1.0), True, (0.9, 1.0, 1.0))
-            self.assertIn("calibration", pipeline.film_notes(info, info, argv, config.Config(),
-                                                             make_chain(), Path(tmp)))
+            self.assertIn("calibration",
+                          pipeline.film_notes(info, argv, make_chain(), Path(tmp)))
         self.assertEqual(notes["encode"]["filters"], "format=yuv420p10le")
         self.assertIn("--crf", notes["encode"]["svt_params"])
+        self.assertEqual(notes["encode"]["pix_format"], "yuv420p10le")
         self.assertEqual(notes["source"]["name"], "Film (1975).mkv")
         self.assertEqual(notes["source"]["bytes"], 20_000_000_000)
         json.dumps(notes)   # it must go into the attachment as it is

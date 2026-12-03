@@ -1338,7 +1338,9 @@ rerun, before anything else:
   follow `library.on_changed_settings`: `ask` on the terminal (without one, leave
   the file for now), `restart` keeping the index, `continue` with the stored flags
   put back on the command line (remembered, so a rerun does not ask again), or
-  `skip`. A file left for now keeps its chunks and its staged copy.
+  `skip`. A file left for now keeps its chunks and its staged copy. After `continue`,
+  whether the encode counts as denoised, and the settings noted in the film, come
+  from those flags too.
 
 A finished encode follows the same rules, except that the file Av1an was reading
 may be gone. It keeps the scene list it was cut by, whatever the scene settings

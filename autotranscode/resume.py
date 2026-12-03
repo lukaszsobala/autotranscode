@@ -183,6 +183,17 @@ def fingerprint(work: Path) -> dict | None:
     return saved if isinstance(saved, dict) else None
 
 
+def replaced(work: Path, source: Path) -> bool:
+    """Whether what is in `work` was made from another file than `source` is now, as
+    far as its size tells: for deciding about a film before it is probed. `check`
+    compares the length too, and starts such a film again."""
+    made_from = (fingerprint(work) or {}).get("source")
+    try:
+        return bool(made_from) and made_from[0] != source.stat().st_size
+    except OSError:
+        return False
+
+
 def finish(work: Path) -> None:
     """Note that the encode in `work` is whole, for a rerun to take up. Again after
     anything that rewrites it: the note holds its size, so that a file cut short

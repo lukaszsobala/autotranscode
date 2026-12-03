@@ -193,8 +193,7 @@ def _judge(
         return True, "finished"
     if (output := _output(source, cfg, roots)) and output.exists():
         return True, f"output already there: {output}"
-    earlier = resume.fingerprint(work)
-    if earlier and earlier.get("source") and earlier["source"][0] != source.stat().st_size:
+    if resume.replaced(work, source):
         return True, f"source replaced since: {source.name}"
     if (tried := ledger.standing_skip(source)) and tried.settings in settings:
         return True, f"would not save enough ({tried.reason}); `run` skips it"

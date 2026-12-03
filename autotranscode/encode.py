@@ -388,6 +388,15 @@ def build_command(
     return argv
 
 
+def denoise_in(filters: str) -> str:
+    """The denoise in an Av1an command's -f, "" without one: what is left of
+    build_command's filters without its others. For an encode kept from a run with
+    other settings, whose own command says what was done to it."""
+    others = ("bwdif=", "tonemapx=", "format=")
+    return ",".join(part for part in filters.removeprefix("-vf ").split(",")
+                    if not part.startswith(others))
+
+
 def scene_command(
     chain: Toolchain, cfg: Config, method: str, script: Path, scenes: Path, temp_dir: Path,
 ) -> list[str]:
