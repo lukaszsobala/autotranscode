@@ -816,12 +816,13 @@ both files.
 
 ```bash
 autotranscode verify SOURCE ENCODED --snapshots ./snaps
-autotranscode sample /media/videos -n 3 --minutes 4    # reruns finish the same draw
+autotranscode sample /media/videos -n 3 --minutes 4 --out ./samples
 ```
 
 `sample` draws `n` files per resolution band, skips openings and end credits,
 encodes a few minutes of each with the live config, and writes a `report.md`
-with bitrates, savings, scores and snapshots side by side.
+with bitrates, savings, scores and snapshots side by side. Run again with the same
+`--out`, it finishes the same draw; without `--out`, every run draws anew.
 
 `estimate`'s ranking is good for ordering a library; its numbers are rough.
 Files it predicts will miss the minimum saving are skipped without encoding.
@@ -1256,10 +1257,17 @@ forward together. Run again, the script skips whatever is already installed at
 those versions; `--force` installs it anyway. On macOS, Homebrew's ffmpeg puts its
 own SVT-AV1 on `PATH`; set `paths.svtav1encapp` to the pinned build.
 
-On another Linux distribution, install the build tools, mkvtoolnix and Python
-3.11+ yourself; the script's other stages use no package manager. The package
-has no Python dependencies; `python3 -m autotranscode` works from the repository
-root without installing it.
+On another Linux distribution, use [Docker](README.md#docker). The script can be
+tried there, but may need work by hand: install what `./scripts/bootstrap.sh deps`
+lists, then run it with the other stages named. They use no package manager, and
+ffmpeg is Jellyfin's portable build. On Fedora 44 that gave everything but two tools:
+Av1an was built but could not load VapourSynth ("VSScript API not available"), and
+grav1synth did not compile against Fedora's ffmpeg 8.1.
+
+`python3 -m autotranscode` works from the repository root without installing the
+package. Its one Python dependency is numpy (1.24 or newer), for the default grain
+texture. Without it, a run in a virtual environment installs it. Elsewhere the run
+warns and draws grain with the estimate's texture (`grain.texture = "estimate"`).
 
 Any ffmpeg 7.1 or newer can do the encodes. jellyfin-ffmpeg adds `tonemapx`
 (Dolby Vision profile 5 to SDR) and Rockchip's hardware decoders. Tools that

@@ -23,9 +23,9 @@ source .venv/bin/activate         # or call .venv/bin/autotranscode
 autotranscode doctor              # what is missing or wrong, and how to fix it
 ```
 
-It needs Python 3.11 or newer. For other Linux distributions, and where each tool
-comes from, see [Installing the tools](TECHNICAL.md#installing-the-tools). To leave
-your system as it is, use [Docker](#docker).
+It needs Python 3.11 or newer. On other Linux distributions, or to leave your system
+as it is, use [Docker](#docker). Where each tool comes from is in
+[Installing the tools](TECHNICAL.md#installing-the-tools).
 
 ## Use
 

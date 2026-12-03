@@ -2557,6 +2557,26 @@ class TestToolchainVersions(unittest.TestCase):
         # Apt's stages count here, unlike in `update`: mkvmerge comes with deps.
         self.assertEqual(versions.to_install(chain), "deps ffmpeg svtfg")
 
+    @unittest.skipUnless(sys.platform == "linux", "apt-get is only asked for on Linux")
+    def test_bootstrap_without_apt_stops_only_the_stage_that_needs_it(self):
+        script = Path(__file__).parent.parent / "scripts" / "bootstrap.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            # A PATH with what the script runs before its stages, and no apt-get.
+            for name in ("awk", "bash", "cut", "dirname", "nproc", "uname"):
+                (Path(tmp) / name).symlink_to(shutil.which(name))
+            # find_python finds none here, so every stage named is run.
+            env = {"PATH": tmp, "HOME": tmp}
+            deps = subprocess.run([shutil.which("bash"), str(script), "deps"],
+                                  capture_output=True, text=True, env=env)
+            verify = subprocess.run([shutil.which("bash"), str(script), "verify"],
+                                    capture_output=True, text=True, env=env)
+        self.assertEqual(deps.returncode, 1)
+        self.assertIn("the deps stage installs with apt-get", deps.stderr)
+        # Its own error, so it was reached.
+        self.assertEqual(verify.returncode, 1)
+        self.assertNotIn("apt-get", verify.stderr)
+        self.assertIn("needs Python 3.11 or newer", verify.stderr)
+
     def test_run_refuses_an_untested_toolchain_before_any_film(self):
         with tempfile.TemporaryDirectory() as tmp:
             settings = Path(tmp) / "config.toml"
