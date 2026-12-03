@@ -856,9 +856,12 @@ stretches, and a decoder can still fail past them: a seek it cannot take, a
 frame it cannot decode, no memory left, a device lost. Left to itself ffmpeg
 drops a frame that fails to decode, goes on and exits 0, and a part that takes
 a set number of frames then takes a later one in its place. So hardware decodes
-run with `-xerror`, which makes any such error fail the command. When a pass, a
-part or a calibration window fails while it decodes on hardware, it is run
-again in software, still with `-xerror`, which tells whose failure it was:
+run with `-xerror`, which makes any such error fail the command, if the decoder
+reports it. Rockchip's mostly do not when they run out of addresses, which takes
+more 4K streams at once than autotranscode decodes by itself ("AV1 on the video
+engine", below). When a pass, a part or a calibration window fails while it
+decodes on hardware, it is run again in software, still with `-xerror`, which
+tells whose failure it was:
 
 - The retry succeeds: the decoder was to blame. The retry's result is used, and
   the file goes on to the next decoder that passes the check, or to software
@@ -1096,8 +1099,9 @@ keyframe has a green band along the top and blocky smears over its lower half;
 24 frames on, the title card at 35 s is solid green, and 42 frames after a
 keyframe the opening logo is a flat purple gradient. Nothing of the picture
 comes back until the next keyframe. The three that match show the
-grain is now applied exactly (see below), so only the frame width keeps AV1 off
-the video engine.
+grain is now applied exactly (see below). What keeps AV1 off the video engine is
+the frame width, the addresses running out with seven 4K streams at once (above),
+and that `av1_rkmpp` cannot leave the grain off.
 
 The cause is in MPP's `hal_av1d_vdpu.c`. The decoder stores each reference frame
 as rows of 4x4 tiles over the width padded to a multiple of 8 pixels, but
