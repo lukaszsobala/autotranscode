@@ -24,7 +24,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import pipeline, resume, watch
+from . import pipeline, regrain, resume, watch
 from .config import Config
 from .state import Ledger
 from .tools import Toolchain
@@ -182,22 +182,24 @@ def _judge(
         return False, ("source unknown (from before work directories named theirs): "
                        "pass the library to match it, or --unknown to remove it")
     if not source.exists():
-        if not source.parent.is_dir() and not (unknown or everything):
-            # Its whole folder is missing: more likely a disk not mounted than a
-            # library deleted.
-            return False, f"source's folder not found (not mounted?): {source.parent}"
+        if not _children(source.parent) and not (unknown or everything):
+            # Its whole folder is missing, or empty as a mount point is without its
+            # disk: more likely a disk not mounted than a library deleted.
+            return False, f"source's folder missing or empty (not mounted?): {source.parent}"
         return True, f"source gone: {source}"
-    if ledger.already_done(source):
+    if done := ledger.already_done(source):
+        if not everything and done.output and regrain.stopped_in(work, Path(done.output)):
+            return False, f"a stopped regrain, resumable: {source.name}"
         return True, "finished"
     if (output := _output(source, cfg, roots)) and output.exists():
         return True, f"output already there: {output}"
-    earlier = resume.fingerprint(work)
-    if earlier and earlier.get("source") and earlier["source"][0] != source.stat().st_size:
+    if resume.replaced(work, source):
         return True, f"source replaced since: {source.name}"
     if (tried := ledger.standing_skip(source)) and tried.settings in settings:
         return True, f"would not save enough ({tried.reason}); `run` skips it"
     guess = ledger.guess(source, sizes)
-    if guess and (short := watch.shortfall(cfg, guess.source_bytes, guess.projected_bytes)):
+    if (guess and not resume.finished(work)
+            and (short := watch.shortfall(cfg, guess.source_bytes, guess.projected_bytes))):
         return True, f"estimated to come out {short}; `run` skips it"
     if everything:
         return True, f"resumable, removed by --all: {source.name}"

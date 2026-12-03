@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import encode, progress
+from . import encode, progress, resume
 from .config import Config
 from .probe import MediaInfo
 from .tools import Toolchain
@@ -69,10 +69,11 @@ def prepare(read: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> Path:
     are removed.
 
     An encode that will resume -- done.json and chunks.json both there -- reads the
-    scene list for the frame count only, its chunks having been cut already. So
-    the list they were cut by is kept under the current name whatever settings
-    made it. Av1an's own scenes.json, from runs before this, is kept either way:
-    it was made for this work directory, with the settings it still holds.
+    scene list for the frame count only, its chunks having been cut already, and a
+    finished one has only its grain to come, drawn scene by scene. So the list they
+    were cut by is kept under the current name whatever settings made it. Av1an's
+    own scenes.json, from runs before this, is kept either way: it was made for this
+    work directory, with the settings it still holds.
     """
     scenes = path(read, chain, cfg, work)
     temp = work / "av1an"
@@ -81,7 +82,8 @@ def prepare(read: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> Path:
                if path != scenes and path.is_file()]
     if not whole_list(scenes):
         scenes.unlink(missing_ok=True)
-        resuming = (temp / "done.json").is_file() and (temp / "chunks.json").is_file()
+        resuming = resume.finished(work) or (
+            (temp / "done.json").is_file() and (temp / "chunks.json").is_file())
         for old in earlier:
             if (resuming or old == legacy) and whole_list(old):
                 os.replace(old, scenes)

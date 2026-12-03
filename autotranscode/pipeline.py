@@ -22,6 +22,7 @@ import os
 import shutil
 import signal
 import sys
+import tempfile
 import time
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import asdict, replace
@@ -35,6 +36,7 @@ from . import (
     grain,
     mux,
     progress,
+    pydeps,
     resume,
     scenegrain,
     scenes,
@@ -45,7 +47,7 @@ from .config import Config
 from .probe import MediaInfo, probe
 from .state import Ledger, Record
 from .tools import Toolchain
-from .util import CommandError, digest, human_duration, human_size, log
+from .util import CommandError, digest, flush, human_duration, human_size, log
 
 
 class SkipFile(Exception):
@@ -181,7 +183,8 @@ def by_estimate(sources: list[Path], ledger: Ledger, cfg: Config, chain: Toolcha
 
 
 def under_way(sources: list[Path], cfg: Config) -> set[Path]:
-    """The sources an earlier run left work for: finished chunks, or scenes found.
+    """The sources an earlier run left work for: chunks or all of it encoded, or
+    scenes found.
 
     Estimates and the order they give change with the settings, and an encoder
     upgrade changes them all; without this a restarted run would start on new films
@@ -190,9 +193,9 @@ def under_way(sources: list[Path], cfg: Config) -> set[Path]:
     found = set()
     for source in sources:
         work = cfg.work_dir / source_digest(source)
-        if not work.is_dir():
+        if not work.is_dir() or resume.replaced(work, source):
             continue
-        if (resume.progress(work / "av1an")[0]
+        if (resume.finished(work) or resume.progress(work / "av1an")[0]
                 or next(work.glob("scenes-*.json"), None)
                 or next(work.glob("scenes-*.parts/*.json"), None)):
             found.add(source)
@@ -501,21 +504,24 @@ def grain_method(cfg: Config, chain: Toolchain) -> str:
     return f"{method} lag1" if cfg.grain.texture == "lag1" else method
 
 
-def film_notes(info: MediaInfo, read: MediaInfo, argv: Sequence[str], cfg: Config,
-               chain: Toolchain, work: Path) -> dict[str, object]:
+def film_notes(info: MediaInfo, argv: Sequence[str], chain: Toolchain,
+               work: Path) -> dict[str, object]:
     """What a film keeps about how it was made, beside its cuts (cuts.py): the
     encoder and its settings, the source it came from, and what grain calibration
     found. A few hundred bytes, and a few more per measured scene: enough to tell
-    later which films a setting or a fix touched, and what a deleted source was."""
-    filters = argv[list(argv).index("-f") + 1] if "-f" in argv else ""
+    later which films a setting or a fix touched, and what a deleted source was.
+
+    The settings come from `argv`, not the config: a film may be finished with the
+    ones it was started with (library.on_changed_settings)."""
+    used = resume.flags(list(argv))
     notes: dict[str, object] = {
         "encode": {
             "autotranscode": __version__,
             "date": dt.date.today().isoformat(),
             "svt_av1": chain.svtav1_version,
-            "svt_params": " ".join(encode.svt_params(read, cfg, chain)),
-            "pix_format": encode.pix_format(read, cfg),
-            "filters": filters.removeprefix("-vf "),
+            "svt_params": used["-v"],
+            "pix_format": used["--pix-format"],
+            "filters": used["-f"].removeprefix("-vf "),
         },
         "source": {
             "name": info.path.name, "bytes": info.size_bytes, "container": info.container,
@@ -610,6 +616,10 @@ def only_run(cfg: Config) -> Iterator[None]:
         yield   # the lock goes when the file closes
 
 
+def _work_path(source: Path, cfg: Config) -> Path:
+    return cfg.work_dir / source_digest(source)
+
+
 def _work_dir(source: Path, cfg: Config) -> Path:
     """Per-file scratch directory, keyed to the source path.
 
@@ -617,7 +627,7 @@ def _work_dir(source: Path, cfg: Config) -> Path:
     Av1an resume across runs, so it must follow the real source and never a
     staged copy. Passing the path explicitly makes that hard to get wrong.
     """
-    path = cfg.work_dir / source_digest(source)
+    path = _work_path(source, cfg)
     path.mkdir(parents=True, exist_ok=True)
     named = path / SOURCE_FILE
     if not named.is_file() or named.read_text(encoding="utf-8") != str(source.resolve()):
@@ -713,12 +723,17 @@ def process_one(
     # Everything above is keyed to the real source: the output path, the work
     # directory digest that makes Av1an resumable, and the ledger entry. Only the
     # steps that actually *read* the video move to the staged copy.
+    if dry_run:
+        # Looked at, never written to: a run may be working there, and a dry run
+        # holds no lock. It once took that run's mark off, which keeps `clean` away.
+        return _process_in(source, info, final, _work_path(source, cfg), chain, cfg, started,
+                           dry_run=True)
     work = _work_dir(source, cfg)
     running = work / RUNNING_FILE
     running.write_text(str(os.getpid()), encoding="ascii")
     try:
         with progress.showing(source.stem):
-            return _process_in(source, info, final, work, chain, cfg, started, dry_run=dry_run)
+            return _process_in(source, info, final, work, chain, cfg, started, dry_run=False)
     finally:
         running.unlink(missing_ok=True)
 
@@ -796,7 +811,7 @@ def _grain_step(
 
     Av1an resumes from its finished chunks, and the grain step before it should not
     be paid for again on every restart either. It is redone only when a setting it
-    depends on has changed since.
+    depends on has changed since. A dry run probes in a directory of its own.
     """
     if cfg.grain.mode == "never":
         return None, None
@@ -817,7 +832,9 @@ def _grain_step(
     table = None
     grainy = True
     if grain.needs_probe(cfg):
-        report = grain.measure(read, chain, cfg, work)
+        with (tempfile.TemporaryDirectory(prefix="autotranscode-") if dry_run
+              else contextlib.nullcontext(work)) as scratch:
+            report = grain.measure(read, chain, cfg, Path(scratch))
         log.info("  %s", report.describe(denoising=cfg.grain.denoise_before_encode))
         # The "svt" estimator does not need the denoiser the probe chose. The score
         # then decides only the denoise; whether the film gets grain is for
@@ -849,6 +866,24 @@ def _keyframes_file(read: MediaInfo, chain: Toolchain, cfg: Config, work: Path) 
     if keyframes.is_file() and encode.chunk_method(cfg, chain) == "hybrid":
         log.info("  keyframe scan kept from an earlier run")
     return keyframes
+
+
+def _encode(argv: list[str], read: MediaInfo, work: Path, chain: Toolchain, cfg: Config,
+            scene_list: Path) -> str | None:
+    """Find the scenes and run Av1an, from its finished chunks if it has any. The
+    reason it was stopped early, if it was (watch.SavingWatch)."""
+    (work / resume.ENCODED).unlink(missing_ok=True)
+    scenes.detect(read, chain, cfg, work, scene_list)
+    saving = (watch.SavingWatch(read, cfg, chain, work / "av1an", scene_list)
+              if cfg.output.check_saving_after_percent > 0 else None)
+    hourly = (watch.ProgressLog(work / "av1an", scene_list, saving)
+              if watch.ProgressLog.wanted(sys.stderr) else None)
+    try:
+        return encode.run_encode(argv, cfg, chain, check=watch.checks(hourly, saving),
+                                 keyframes=_keyframes_file(read, chain, cfg, work))
+    finally:
+        if saving is not None:
+            saving.close()
 
 
 def _transcode(
@@ -892,40 +927,12 @@ def _transcode(
     denoise = (report.denoise_filter
                if (report and (table or whole_film) and cfg.grain.denoise_before_encode)
                else "")
-    # For the grain steps after the encode. Calibration may otherwise judge that
-    # the encode kept enough texture and add no grain, which a denoised encode
-    # never has. Only there: the ledger's settings key comes from `cfg`.
-    grain_cfg = replace(cfg, grain=replace(cfg.grain, mode="always")) if denoise else cfg
 
-    encoded = work / "encoded.mkv"
-    encoded.unlink(missing_ok=True)
+    encoded = work / resume.ENCODED
     scene_list = scenes.path(read, chain, cfg, work)
     argv = encode.build_command(read, encoded, chain, cfg, work / "av1an", denoise, scene_list)
-    if not dry_run:
-        # First: a changed source discards the chunks, and the scene list must not
-        # then be taken over from them.
-        argv, postponed = resume.check(argv, info, read, cfg, work)
-        if postponed:
-            raise Postponed(postponed)
-    scenes.prepare(read, chain, cfg, work)
-    if not dry_run:
-        scenes.detect(read, chain, cfg, work, scene_list)
-    saving = (watch.SavingWatch(read, cfg, chain, work / "av1an", scene_list)
-              if cfg.output.check_saving_after_percent > 0 and not dry_run else None)
-    hourly = (watch.ProgressLog(work / "av1an", scene_list, saving)
-              if not dry_run and watch.ProgressLog.wanted(sys.stderr) else None)
-    try:
-        stopped = encode.run_encode(argv, cfg, chain, dry_run=dry_run,
-                                    check=watch.checks(hourly, saving),
-                                    keyframes=_keyframes_file(read, chain, cfg, work))
-    finally:
-        if saving is not None:
-            saving.close()
-    if stopped:
-        _cleanup(work, cfg, table)
-        raise NoSaving(stopped, settings_key(cfg, chain))
-
     if dry_run:
+        encode.run_encode(argv, cfg, chain, dry_run=True)
         return Record(
             source=str(source), status="skipped", reason="dry run",
             source_bytes=info.size_bytes,
@@ -933,11 +940,53 @@ def _transcode(
             denoise=denoise,
         )
 
+    # First: a changed source discards the chunks, and the scene list must not
+    # then be taken over from them.
+    argv, postponed = resume.check(argv, info, read, cfg, work)
+    if postponed:
+        raise Postponed(postponed)
+    # From the command: a film finished with the settings it was started with may be
+    # denoised where these would not, or the other way round.
+    filters = resume.flags(argv)["-f"]
+    denoise = encode.denoise_in(filters)
+    # For the grain steps after the encode, which compare it with the source.
+    # Calibration may otherwise judge that the encode kept enough texture and add no
+    # grain, which a denoised encode never has. Only there: the ledger's settings
+    # key comes from `cfg`.
+    grain_cfg = encode.as_filtered(cfg, filters)
+    if denoise:
+        grain_cfg = replace(grain_cfg, grain=replace(cfg.grain, mode="always"))
+        if cfg.grain.mode == "never":
+            # tools.require does not ask for these with grain.mode "never".
+            needed = {"grav1synth": chain.grav1synth}
+            if cfg.grain.estimator == "svtfg":
+                needed["SvtFgEssential"] = chain.svtfg
+            if missing := [name for name, path in needed.items() if not path]:
+                raise ValueError("its encode was started denoised, and putting the grain back "
+                                 f"needs {' and '.join(missing)}, not found here")
+            log.info("  its encode was started denoised, so its grain is put back, though "
+                     "grain.mode is \"never\" now")
+            pydeps.ensure_texture(grain_cfg)
+    whole_film = grain_cfg.grain.estimator == "svtfg" and grain_cfg.grain.mode != "never"
+    scenes.prepare(read, chain, cfg, work)
+    if resume.finished(work):
+        log.info("  encode kept from an earlier run")
+    elif stopped := _encode(argv, read, work, chain, cfg, scene_list):
+        _cleanup(work, cfg, table)
+        raise NoSaving(stopped, settings_key(cfg, chain))
+
     if not encoded.is_file() or not encoded.stat().st_size:
         raise CommandError(argv, 1, "Av1an produced no output")
+    # From here a stop keeps the encode: Av1an's chunks are gone by now.
+    resume.finish(work)
     # Before the grain step, whose calibration compares the encode with the
-    # source at the same times.
-    encode.keep_source_timing(read, encoded, chain, work)
+    # source at the same times. Nothing to do on an encode that has them already.
+    try:
+        encode.keep_source_timing(read, encoded, chain, work)
+    except encode.FramesLost:
+        resume.unfinish(work)
+        raise
+    resume.finish(work)     # it may have been written anew
 
     video = encoded
     if whole_film:
@@ -958,6 +1007,9 @@ def _transcode(
             log.info("  film grain applied from table")
         else:
             log.info("  the encode kept all the source's fine texture; no grain added")
+    elif denoise:
+        # Kept from a run with other settings; these made no table before it.
+        video, table = _sampled_grain(read, encoded, chain, grain_cfg, work)
 
     # When staging, mux locally rather than onto the destination disk. The result
     # only moves once it has earned its place, so an encode that fails the size
@@ -971,8 +1023,8 @@ def _transcode(
     muxed = staged_out if staged_out is not None else final.with_name(final.name + ".part")
     muxed.unlink(missing_ok=True)
     mux.mux(video, read, muxed, chain, cfg)
-    _keep_scenes(scene_list, muxed, chain, work, grain_method(cfg, chain),
-                 film_notes(info, read, argv, cfg, chain, work))
+    _keep_scenes(scene_list, muxed, chain, work, grain_method(grain_cfg, chain),
+                 film_notes(info, argv, chain, work))
 
     output_bytes = muxed.stat().st_size
     reason = watch.shortfall(cfg, info.size_bytes, output_bytes)
@@ -982,6 +1034,8 @@ def _transcode(
         _cleanup(work, cfg, table)
         raise NoSaving(f"came out {reason}", settings_key(cfg, chain))
 
+    whole = cfg.output.replace_source and _whole(muxed, info, chain)
+
     # Checked again now, not only before the encode: hours have passed, and another
     # run or a copy by hand may have put a file under this name since.
     # Neither file is thrown away: the encode goes beside it, and the file is
@@ -989,6 +1043,8 @@ def _transcode(
     intended = final
     if intended.exists():
         final = unused_name(intended)
+    # Flushed before it takes the final name: what it was made from goes next, and
+    # after a power cut a name without its bytes would read as a finished film.
     if staged_out is not None:
         _make_folders(final.parent)
         log.info("  writing %s to %s", human_size(output_bytes), final.parent)
@@ -1001,6 +1057,7 @@ def _transcode(
         part = final.with_name(final.name + ".part")
         try:
             shutil.move(str(muxed), str(part))
+            flush(part)
             os.replace(part, final)
         except BaseException:
             part.unlink(missing_ok=True)
@@ -1008,7 +1065,9 @@ def _transcode(
     else:
         # Same directory, so this is an atomic rename: the destination name either
         # does not exist or is the complete file, never anything in between.
+        flush(muxed)
         os.replace(muxed, final)
+    flush(final.parent)
 
     if final != intended:
         _cleanup(work, cfg, table)
@@ -1024,7 +1083,10 @@ def _transcode(
         watch.describe_saving(100.0 * (1 - output_bytes / info.size_bytes)),
     )
 
-    if cfg.output.replace_source:
+    if cfg.output.replace_source and not whole:
+        log.warning("  source kept, though output.replace_source is on: the output could "
+                    "not be confirmed to be as long as the source")
+    elif cfg.output.replace_source:
         source.unlink()
         log.info("  source deleted (output.replace_source is on)")
 
@@ -1041,6 +1103,24 @@ def _transcode(
         seconds=elapsed,
         finished_at=dt.datetime.now().isoformat(timespec="seconds"),
     )
+
+
+# How much shorter or longer than its source an output may be and the source still be
+# deleted: seconds, or a thousandth of the film.
+LENGTH_TOLERANCE = 1.0
+
+
+def _whole(output: Path, info: MediaInfo, chain: Toolchain) -> bool:
+    """Whether `output` reads back as long as its source: asked before the source is
+    deleted. ffmpeg copies what it can of a source that fails to read partway. Not
+    when either gives no length (probe's 0)."""
+    try:
+        made = probe(output, chain)
+    except (CommandError, OSError, ValueError):
+        return False
+    if made.duration <= 0 or info.duration <= 0:
+        return False
+    return abs(made.duration - info.duration) <= max(LENGTH_TOLERANCE, info.duration / 1000)
 
 
 def _make_folders(folder: Path) -> list[Path]:
@@ -1115,7 +1195,10 @@ def _process_all(
         if (output := output_for(source, cfg, roots)).exists():
             return "with an output already in place", str(output)
         guess = ledger.guess(source, sizes)
-        if guess and (short := watch.shortfall(cfg, guess.source_bytes, guess.projected_bytes)):
+        work = _work_path(source, cfg)
+        encoded = resume.finished(work) and not resume.replaced(work, source)
+        if (guess and not encoded       # then its real size is as good as known
+                and (short := watch.shortfall(cfg, guess.source_bytes, guess.projected_bytes))):
             return "estimated to save too little", f"would come out {short}"
         return None
 
@@ -1164,7 +1247,7 @@ def _process_all(
             # gets round to raising KeyboardInterrupt. Without this the ledger
             # would blame the file for the operator's Ctrl-C.
             if stop.seen:
-                log.warning("interrupted; Av1an progress is kept, rerun to resume")
+                log.warning("interrupted; progress is kept, rerun to resume")
                 raise KeyboardInterrupt from exc
             failures += 1
             log.error("  failed: %s", str(exc).splitlines()[0] if str(exc) else exc)
@@ -1174,7 +1257,7 @@ def _process_all(
             )
             continue
         except KeyboardInterrupt:
-            log.warning("interrupted; Av1an progress is kept, rerun to resume")
+            log.warning("interrupted; progress is kept, rerun to resume")
             raise
 
         remember(source, record)

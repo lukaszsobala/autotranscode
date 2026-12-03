@@ -141,7 +141,7 @@ def _detect_part(chain: Toolchain, cfg: Config, read: MediaInfo, times: Sequence
         failed, argv, detail = ((detector, detect, err) if detector.returncode
                                 else (source, decode, decode_err))
         raise CommandError(argv, failed.returncode,
-                           detail.decode(errors="replace").strip()[-400:])
+                           detail.decode(errors="replace").strip())
     written = done.with_suffix(".new")
     written.write_bytes(out)
     if _read_part(written, part.frames) is None:

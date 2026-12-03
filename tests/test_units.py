@@ -6,6 +6,7 @@ Deliberately stdlib-only (unittest, no pytest) so this runs on a bare board:
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import dataclasses
 import hashlib
@@ -507,6 +508,23 @@ class TestLedger(unittest.TestCase):
                 "from_the_future": 1}}, "estimates": {}}))
             ledger = Ledger(state)
             self.assertEqual(ledger.records["/a.mkv::1"].output, "/a.av1.mkv")
+
+    def test_a_state_file_that_cannot_be_read_is_kept(self):
+        # One comma short by hand, and the next film done saved over every other.
+        with tempfile.TemporaryDirectory() as tmp:
+            state, source = Path(tmp) / "state.json", Path(tmp) / "a.mkv"
+            source.write_bytes(b"a")
+            for number, broken in enumerate((b'{"records": {"/a.mkv::1": {}', b"[]", b"\xff\xfe",
+                                             b'{"records": []}'), 1):
+                state.write_bytes(broken)
+                with self.assertLogs(util.log, "WARNING"):
+                    ledger = Ledger(state)
+                    self.assertEqual(state.read_bytes(), broken, "reading changes nothing")
+                    ledger.record(source, Record(str(source), "done"))
+                aside = state.with_name("state.json.unreadable" + (str(number) if number > 1
+                                                                   else ""))
+                self.assertEqual(aside.read_bytes(), broken)
+                self.assertIsNotNone(Ledger(state).already_done(source))
 
     def test_roundtrip_and_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3527,6 +3545,62 @@ class TestSourceTiming(unittest.TestCase):
                 self.assertRaises(ValueError):
             encode.keep_source_timing(info, Path("/w/encoded.mkv"), make_chain(), Path("/w"))
 
+    def _timed(self, work: Path, *results: object) -> None:
+        """keep_source_timing with ffprobe's answers, or its failures, in order."""
+        answers = [util.Completed([], 0, r, "", 0.0) if isinstance(r, str) else r
+                   for r in results]
+        with unittest.mock.patch.object(encode, "run", side_effect=answers):
+            encode.keep_source_timing(make_info(video_duration=124.07), work / resume.ENCODED,
+                                      make_chain(mkvmerge="/m/mkvmerge"), work)
+
+    def test_an_encode_that_cannot_be_read_is_of_no_use(self):
+        # It passed for one of the right length, and stayed noted as finished.
+        broken = util.CommandError(["ffprobe"], 1, "Invalid data found when processing input")
+        for answers in ((broken,), ("N/A", broken), ("N/A", "N/A"), ("", "0")):
+            with self.subTest(answers=answers), self.assertRaises(encode.FramesLost):
+                self._timed(Path("/w"), *answers)
+
+    def test_a_stop_while_it_is_read_is_not_held_against_it(self):
+        for answers in ((util.CommandError(["ffprobe"], -15, ""),),
+                        ("N/A", util.CommandError(["ffprobe"], -2, ""))):
+            with self.subTest(answers=answers), self.assertRaises(util.CommandError):
+                self._timed(Path("/w"), *answers)
+
+    def test_a_stop_as_the_retimed_encode_takes_its_place_keeps_it(self):
+        replace_file = os.replace
+        for after in (False, True):
+            with self.subTest(after=after), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                encoded = work / resume.ENCODED
+                encoded.write_bytes(b"e" * 4096)
+                (work / resume.FINGERPRINT).write_text("{}")
+                resume.finish(work)
+
+                def stop(src, dst, after=after, encoded=encoded):
+                    if Path(dst) != encoded:
+                        return replace_file(src, dst)
+                    if after:
+                        replace_file(src, dst)
+                    raise KeyboardInterrupt
+
+                def merge(argv, work=work):
+                    if argv[0] != "/m/mkvmerge":
+                        return util.Completed(argv, 0, "111.65", "", 0.0)
+                    (work / "retimed.mkv").write_bytes(b"t" * 5000)
+                    return util.Completed(argv, 0, "", "", 0.0)
+
+                with unittest.mock.patch.object(encode, "run", side_effect=merge), \
+                        unittest.mock.patch.object(encode, "frame_times", return_value=[0.0]), \
+                        unittest.mock.patch.object(encode, "_frame_count", return_value=1), \
+                        unittest.mock.patch.object(encode.os, "replace", stop), \
+                        self.assertRaises(KeyboardInterrupt):
+                    encode.keep_source_timing(make_info(video_duration=124.07), encoded,
+                                              make_chain(mkvmerge="/m/mkvmerge"), work)
+                self.assertEqual(encoded.stat().st_size, 5000 if after else 4096)
+                self.assertTrue(resume.finished(work))
+                encoded.write_bytes(b"t" * 4500)
+                self.assertFalse(resume.finished(work), "cut short")
+
 
 class TestWorkers(unittest.TestCase):
     """How many encodes run at once: as many as the cores keep busy and the free
@@ -3809,6 +3883,13 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
 
         started = pipeline.under_way(self.files, self.cfg)
         self.assertEqual(started, {b, c})
+        # What another file of that name left is of no use to `d`.
+        replaced = self.cfg.work_dir / pipeline.source_digest(d)
+        (replaced / "av1an").mkdir(parents=True)
+        (replaced / resume.FINGERPRINT).write_text(json.dumps({"source": [65, 60.0]}))
+        (replaced / resume.ENCODED).write_bytes(b"e" * 10)
+        resume.finish(replaced)
+        self.assertEqual(pipeline.under_way(self.files, self.cfg), {b, c})
         ordered, estimated = pipeline.by_estimate(self.files, self.ledger, self.cfg,
                                                   self.chain, started)
         self.assertEqual(ordered, [b, c, d, a])
@@ -4336,8 +4417,9 @@ class TestResumeFingerprint(unittest.TestCase):
         return encode.build_command(self.info, self.work / "encoded.mkv", self.chain, self.cfg,
                                     self.temp, denoise)
 
-    def _ask(self, _name, differences, _done, _total) -> str:
+    def _ask(self, _name, differences, state) -> str:
         self.asked.append(differences)
+        self.state = state
         return self.answer
 
     def _check(self, argv: list[str] | None = None, info: MediaInfo | None = None):
@@ -4452,6 +4534,63 @@ class TestResumeFingerprint(unittest.TestCase):
         self.assertTrue((self.temp / "chunks.json").is_file())
         self.assertEqual(self.asked, [])
 
+    def _finished(self) -> None:
+        """An encode Av1an finished, its chunks deleted with it."""
+        self._check()
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+        resume.finish(self.work)
+
+    def test_a_finished_encode_is_taken_up(self):
+        self._finished()
+        argv = self._argv()
+        for _ in range(2):      # and still is after the rerun is stopped too
+            self.assertEqual(self._check(argv), (argv, None))
+            self.assertTrue(resume.finished(self.work))
+        self.assertEqual(self.asked, [])
+
+    def test_an_encode_not_noted_as_finished_or_cut_short_since_is_not(self):
+        self._check()
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+        self.assertFalse(resume.finished(self.work), "Av1an may have been joining it")
+        resume.finish(self.work)
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4095)
+        self.assertFalse(resume.finished(self.work))
+        self._check()
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+        self.assertFalse(resume.finished(self.work), "the note went with the encode")
+
+    def test_a_finished_encode_of_a_replaced_source_is_not(self):
+        self._finished()
+        self._check(info=replace(self.info, size_bytes=self.info.size_bytes + 1))
+        self.assertFalse(resume.finished(self.work))
+
+    def test_a_finished_encode_does_not_need_the_file_it_read(self):
+        resume.check(self._argv(), self.info, replace(self.info, path=self.root / "staged.mkv"),
+                     self.cfg, self.work, ask=self._ask)
+        (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+        resume.finish(self.work)
+        self._check()
+        self.assertTrue(resume.finished(self.work))
+
+    def test_settings_changed_after_the_encode_are_asked_about(self):
+        for answer, kept in (("skip", True), ("continue", True), ("restart", False)):
+            self._finished()
+            before, crf = self._argv(), self.cfg.encode.crf
+            self.cfg.encode.crf += 2
+            self.answer, self.asked = answer, []
+            argv, postponed = self._check()
+            self.assertEqual(len(self.asked), 1)
+            self.assertEqual(self.state, "all of it encoded")
+            self.assertEqual(bool(postponed), answer == "skip")
+            self.assertEqual(resume.finished(self.work), kept, answer)
+            if answer == "continue":
+                self.assertEqual(resume.flags(argv), resume.flags(before))
+                self._check()
+                self.assertEqual(len(self.asked), 1, "a rerun does not ask again")
+                self.assertTrue(resume.finished(self.work))
+            self.cfg.encode.crf = crf
+            shutil.rmtree(self.work)
+
     def test_changes_are_listed_flag_by_flag(self):
         before = {"-v": "--crf 29 --tf-strength -1 --tune 0", "-f": ""}
         after = {"-v": "--crf 31 --tf-strength 1 --tune 0", "-f": "-vf hqdn3d"}
@@ -4465,6 +4604,291 @@ class TestResumeFingerprint(unittest.TestCase):
                          ["av1an", "-v", "--crf 29", "-w", "1", "-m", "lsmash"])
 
 
+class TestStopAfterTheEncode(unittest.TestCase):
+    """A stop during the grain estimate encoded the whole film again: the encode was
+    deleted at the start of every run, and Av1an's chunks go when it finishes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.source = self.root / "F.mkv"
+        self.source.write_bytes(b"s" * 100_000)
+        self.info = make_info(path=self.source, size_bytes=100_000)
+        self.cfg = config.Config()
+        self.cfg.grain.estimator = "svtfg"
+        self.cfg.grain.denoise_before_encode = False
+        self.cfg.output.min_saving_mib = 0
+        self.encodes = 0
+        self.timing = unittest.mock.Mock()
+        self.grain = unittest.mock.Mock(side_effect=KeyboardInterrupt)
+
+        def encoded(*_args, **kwargs):
+            if not kwargs.get("dry_run"):
+                self.encodes += 1
+                (self.work / resume.ENCODED).write_bytes(b"e" * 4096)
+
+        def muxed(_video, _info, out, *_args, **_kwargs):
+            Path(out).write_bytes(b"o" * 8)
+
+        for target, name, value in (
+                (pipeline.mux, "rehearse", unittest.mock.Mock()),
+                (pipeline.mux, "mux", muxed),
+                (pipeline.scenes, "detect", unittest.mock.Mock()),
+                (pipeline.encode, "run_encode", encoded),
+                (pipeline.encode, "keep_source_timing", self.timing),
+                (pipeline, "film_grain", self.grain)):
+            patch = unittest.mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _run(self, *, dry_run: bool = False):
+        return pipeline._transcode(self.source, self.info, self.info, self.root / "F.av1.mkv",
+                                   None, self.work, make_chain(), self.cfg, 0.0,
+                                   dry_run=dry_run)
+
+    def test_a_stop_during_the_grain_step_keeps_the_encode(self):
+        for _ in range(2):
+            with self.assertRaises(KeyboardInterrupt):
+                self._run()
+        self.grain.side_effect = lambda _read, base, *_args: (base, None)
+        self.assertEqual(self._run().status, "done")
+        self.assertEqual(self.encodes, 1)
+
+    def test_a_dry_run_leaves_it(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        self._run(dry_run=True)
+        self.assertTrue(resume.finished(self.work))
+
+    def test_a_dry_run_writes_nothing_in_the_work_directory(self):
+        # It holds no lock: a run may be at work there, and its mark, scene lists
+        # and scans went.
+        self.cfg.paths.work_dir = str(self.root / "films")
+        self.cfg.grain.denoise_before_encode = True
+        with unittest.mock.patch.object(pipeline, "probe", return_value=self.info), \
+                unittest.mock.patch.object(grain, "measure") as measure:
+            measure.return_value = GrainReport(38.0, [38.0], [1.0], grainy=True,
+                                               denoise_filter="hqdn3d")
+            pipeline.process_one(self.source, make_chain(), self.cfg, dry_run=True)
+            self.assertFalse(self.cfg.work_dir.exists())
+
+            work = pipeline._work_dir(self.source, self.cfg)
+            parts = work / "scenes-0123456789abcdef.parts"
+            parts.mkdir()
+            for path in (work / pipeline.RUNNING_FILE, work / "scenes-fedcba9876543210.json",
+                         work / "keyframes-0123456789abcdef.json", parts / "0000000-end.json",
+                         work / resume.ENCODED):
+                path.write_text("1")
+            before = {path: path.stat().st_mtime_ns for path in work.rglob("*")}
+            pipeline.process_one(self.source, make_chain(), self.cfg, dry_run=True)
+            self.assertEqual({path: path.stat().st_mtime_ns for path in work.rglob("*")}, before)
+            self.assertFalse(measure.call_args.args[3].is_relative_to(self.cfg.work_dir))
+
+    def _replacing(self, length: float | None) -> None:
+        self.cfg.output.replace_source = True
+        self.grain.side_effect = lambda _read, base, *_args: (base, None)
+        made = (unittest.mock.Mock(side_effect=ValueError("no video")) if length is None else
+                unittest.mock.Mock(return_value=replace(self.info, duration=length)))
+        with unittest.mock.patch.object(pipeline, "probe", made):
+            self.assertEqual(self._run().status, "done")
+        self.assertTrue((self.root / "F.av1.mkv").is_file())
+
+    def test_the_source_is_deleted_for_an_output_of_its_length(self):
+        self._replacing(self.info.duration + 0.04)
+        self.assertFalse(self.source.exists())
+
+    def test_the_source_is_kept_when_the_output_is_shorter_or_unreadable(self):
+        for length in (self.info.duration * 0.9, None):
+            with self.assertLogs(util.log, "WARNING"):
+                self._replacing(length)
+            self.assertTrue(self.source.exists())
+            (self.root / "F.av1.mkv").unlink()
+            self.work.mkdir()
+
+    def test_the_source_is_kept_when_a_length_is_unknown(self):
+        known = self.info
+        for source, output in ((0.0, 0.5), (0.0, 0.0), (0.5, 0.0)):
+            self.info = replace(known, duration=source)
+            with self.assertLogs(util.log, "WARNING"):
+                self._replacing(output)
+            self.assertTrue(self.source.exists())
+            (self.root / "F.av1.mkv").unlink()
+            self.work.mkdir()
+
+    def test_a_film_finished_with_its_old_settings_is_treated_by_those(self):
+        # The grain went by the new denoise setting, and the notes by the new CRF.
+        self.cfg.library.on_changed_settings = "continue"
+        denoised = GrainReport(38.0, [38.0], [1.0], grainy=True, denoise_filter="hqdn3d=1:1:6:6")
+        for first in (True, False):
+            with self.subTest(denoised_first=first), \
+                    unittest.mock.patch.object(grain, "measure", return_value=denoised), \
+                    unittest.mock.patch.object(pipeline, "_keep_scenes") as keep:
+                self.cfg.grain.denoise_before_encode = first
+                self.cfg.encode.crf = 29.0
+                self.grain.side_effect = KeyboardInterrupt
+                with self.assertRaises(KeyboardInterrupt):
+                    self._run()
+                before = " ".join(encode.svt_params(self.info, self.cfg, make_chain()))
+                self.cfg.grain.denoise_before_encode = not first
+                self.cfg.encode.crf = 31.0
+                self.grain.side_effect = lambda _read, base, *_args: (base, None)
+                record = self._run()
+                self.assertEqual(record.denoise, "hqdn3d=1:1:6:6" if first else "")
+                self.assertEqual(self.grain.call_args.args[4].grain.mode,
+                                 "always" if first else self.cfg.grain.mode)
+                notes = keep.call_args.args[5]["encode"]
+                self.assertEqual(notes["svt_params"], before)
+                self.assertEqual(notes["filters"], record.denoise)
+                (self.root / "F.av1.mkv").unlink()
+                self.work.mkdir()
+        self.assertEqual(self.encodes, 2)
+
+    def _kept_denoised(self, **grain_settings: object) -> None:
+        """A denoised encode, finished; then these settings, and `continue`."""
+        self.cfg.library.on_changed_settings = "continue"
+        self.cfg.grain.denoise_before_encode = True
+        report = GrainReport(38.0, [38.0], [1.0], grainy=True, denoise_filter="hqdn3d=1:1:6:6")
+        with unittest.mock.patch.object(grain, "measure", return_value=report), \
+                self.assertRaises(KeyboardInterrupt):
+            self._run()
+        for name, value in grain_settings.items():
+            setattr(self.cfg.grain, name, value)
+        self.grain.side_effect = lambda _read, base, *_args: (base, None)
+        self.grain.reset_mock()
+
+    def test_a_denoised_encode_gets_its_grain_back_with_grain_turned_off_since(self):
+        self._kept_denoised(mode="never")
+        with unittest.mock.patch.object(pipeline.pydeps, "ensure_texture") as numpy, \
+                unittest.mock.patch.object(pipeline, "_keep_scenes") as keep:
+            self.assertEqual(self._run().status, "done")
+        self.assertEqual(self.grain.call_args.args[4].grain.mode, "always")
+        numpy.assert_called_once()
+        self.assertTrue(keep.call_args.args[4], "the film notes what made its grain")
+        self.assertEqual((self.encodes, self.cfg.grain.mode), (1, "never"))
+
+    def test_it_does_with_an_estimator_that_made_no_table_before_it(self):
+        self._kept_denoised(mode="never", estimator="svt")
+        with unittest.mock.patch.object(pipeline.pydeps, "ensure_texture"), \
+                unittest.mock.patch.object(pipeline, "_sampled_grain",
+                                           side_effect=lambda _read, base, *_args: (base, None)
+                                           ) as sampled:
+            self.assertEqual(self._run().status, "done")
+        sampled.assert_called_once()
+        self.grain.assert_not_called()
+
+    def test_it_fails_and_is_kept_without_the_tools_for_that(self):
+        self._kept_denoised(mode="never")
+        with unittest.mock.patch(f"{__name__}.make_chain",
+                                 return_value=make_chain(svtfg=None)), \
+                self.assertRaisesRegex(ValueError, "SvtFgEssential"):
+            self._run()
+        self.assertTrue(resume.finished(self.work))
+
+    def test_an_encode_not_denoised_gets_no_grain_with_grain_off(self):
+        self.cfg.grain.mode = "never"
+        self.assertEqual(self._run().status, "done")
+        self.grain.assert_not_called()
+
+    def test_the_source_is_compared_as_the_kept_encode_was_filtered(self):
+        self.cfg.library.on_changed_settings = "continue"
+        self.cfg.encode.deinterlace = "tff"
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        self.cfg.encode.deinterlace = "bff"
+        for answer, parity in (("continue", "tff"), ("restart", "bff")):
+            self.cfg.library.on_changed_settings = answer
+            if answer == "restart":
+                self.cfg.encode.crf += 1
+            with self.assertRaises(KeyboardInterrupt):
+                self._run()
+            used = encode.deinterlace_filter(self.info, self.grain.call_args.args[4])
+            self.assertIn(f"parity={parity}", used, answer)
+        self.assertEqual(self.encodes, 2)
+
+    def test_a_command_s_filters_come_back_as_settings(self):
+        info = make_info(pix_fmt="yuv422p10le", field_order="bb")
+        dolby = make_info(dolby_vision=probe.DolbyVision(profile=5, bl_present=True))
+        self.assertEqual(dolby.base_layer, "none")
+        made = config.Config()
+        made.dolby_vision.profile5 = "tonemap-sdr"
+        made.dolby_vision.tonemap_algorithm = "hable"
+        made.dolby_vision.tonemap_desat = 0.25
+        made.dolby_vision.tonemap_peak = 4.0
+        for mode in ("off", "auto", "tff", "bff"):
+            made.encode.deinterlace = mode
+            for film in (info, dolby):
+                argv = encode.build_command(film, Path("/o.mkv"), make_chain(), made, Path("/t"),
+                                            "hqdn3d=1:1:6:6,nlmeans=s=2")
+                now = config.Config()
+                now.encode.deinterlace = "tff"
+                used = encode.as_filtered(now, resume.flags(argv)["-f"])
+                for of in (encode.deinterlace_filter, encode.dovi_tonemap_filter):
+                    self.assertEqual(of(film, used), of(film, made), mode)
+                self.assertEqual(now.encode.deinterlace, "tff", "left alone")
+
+    def test_the_denoise_is_told_from_the_other_filters(self):
+        info = make_info(pix_fmt="yuv422p10le", field_order="tt")
+        self.cfg.encode.deinterlace = "auto"
+        for denoise in ("", "hqdn3d=1:1:6:6", "nlmeans=s=2,atadenoise"):
+            argv = encode.build_command(info, Path("/o.mkv"), make_chain(), self.cfg, Path("/t"),
+                                        denoise)
+            self.assertIn("bwdif", resume.flags(argv)["-f"])
+            self.assertEqual(encode.denoise_in(resume.flags(argv)["-f"]), denoise)
+        self.assertEqual(encode.denoise_in(""), "")
+
+    def test_the_output_is_on_the_disk_before_its_source_and_encode_go(self):
+        steps: list[str] = []
+        real = util.flush
+
+        def flush(path: Path) -> None:
+            steps.append(path.name)
+            self.assertTrue(self.source.exists() and (self.work / resume.ENCODED).exists())
+            real(path)
+
+        with unittest.mock.patch.object(pipeline, "flush", flush):
+            self._replacing(self.info.duration)
+        self.assertEqual(steps, ["F.av1.mkv.part", self.root.name])
+
+    def test_a_stop_while_the_source_s_times_are_put_back_keeps_it_too(self):
+        self.timing.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        # Written anew with them, so of another size.
+        self.timing.side_effect = lambda *_args: (
+            self.work / resume.ENCODED).write_bytes(b"t" * 5000)
+        for _ in range(2):
+            with self.assertRaises(KeyboardInterrupt):
+                self._run()
+        self.assertEqual(self.encodes, 1)
+
+    def test_an_encode_without_the_source_s_frames_is_made_again(self):
+        self.timing.side_effect = encode.FramesLost("6698 frames, not 6699")
+        for _ in range(2):
+            with self.assertRaises(encode.FramesLost):
+                self._run()
+        self.assertEqual(self.encodes, 2)
+
+    def test_the_cuts_it_was_encoded_with_are_kept(self):
+        def listed() -> list[Path]:
+            return sorted(self.work.glob("scenes-*.json"))
+
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        scene = [{"start_frame": 0, "end_frame": 240, "zone_overrides": None}]
+        path = scenes.path(self.info, make_chain(), self.cfg, self.work)
+        path.write_text(json.dumps({"frames": 240, "scenes": scene, "split_scenes": scene}))
+        cut = path.read_text()
+        self.cfg.encode.min_scene_len += 1
+        with self.assertRaises(KeyboardInterrupt):
+            self._run()
+        self.assertEqual(self.encodes, 1)
+        self.assertEqual([p.read_text() for p in listed()], [cut])
+        self.assertNotEqual(listed(), [path], "under the new settings' name")
+
+
 class TestClean(unittest.TestCase):
     """`clean` removes what no run will use again, and never what one is using."""
 
@@ -4474,6 +4898,8 @@ class TestClean(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.library = self.root / "library"
         self.library.mkdir()
+        # An empty library reads as a disk not mounted.
+        (self.library / "Another film.mkv").write_bytes(b"x")
         self.cfg = config.Config()
         self.cfg.paths.work_dir = str(self.root / "work")
         self.cfg.paths.state_file = str(self.root / "work" / "state.json")
@@ -4515,6 +4941,51 @@ class TestClean(unittest.TestCase):
         shutil.rmtree(self.library)
         self.assertFalse(self._plan()[work].remove)
         self.assertTrue(self._plan(unknown=True)[work].remove)
+
+    def test_an_empty_folder_is_a_mount_point_without_its_disk(self):
+        # Films at the top of the disk: their folder is still there without it.
+        work = self._work(self._film())
+        for film in self.library.iterdir():
+            film.unlink()
+        self.assertFalse(self._plan()[work].remove)
+        self.assertTrue(self._plan(unknown=True)[work].remove)
+
+    def test_a_stopped_regrain_is_kept(self):
+        source = self._film()
+        work = self._work(source)
+        output = pipeline.output_for(source, self.cfg)
+        output.write_bytes(b"o" * 50)
+        self.ledger.record(source, Record(source=str(source), status="done", output=str(output)))
+        (work / regrain.VIDEO_NOTE).write_text(json.dumps(regrain._film_stamp(output, 0)))
+        self.assertFalse(self._plan()[work].remove)
+        self.assertTrue(self._plan(everything=True)[work].remove)
+        output.write_bytes(b"o" * 51)
+        self.assertTrue(self._plan()[work].remove, "of a film that has changed since")
+
+    def test_an_estimate_does_not_outweigh_a_finished_encode(self):
+        source = self._film()
+        work = self._work(source)
+        self.ledger.record_guess(source, Guess(str(source), 100, 99, 60.0, 30.0,
+                                               pipeline.size_key(self.cfg, self.chain)))
+        self.assertTrue(self._plan()[work].remove)
+        (work / resume.FINGERPRINT).write_text(json.dumps({"source": [100, 60.0]}))
+        (work / resume.ENCODED).write_bytes(b"e" * 10)
+        resume.finish(work)
+        self.assertFalse(self._plan()[work].remove)
+        ran: list[Path] = []
+        with unittest.mock.patch.object(pipeline, "process_one",
+                                        lambda path, *_a, **_k: ran.append(path) or
+                                        Record(str(path), "done")):
+            pipeline.process_all([source], self.chain, self.cfg, self.ledger)
+            self.assertEqual(ran, [source])
+            # An encode of the file that was there before says nothing of this one.
+            self.ledger = Ledger(self.root / "other.json")
+            self.ledger.record_guess(source, Guess(str(source), 100, 99, 60.0, 30.0,
+                                                   pipeline.size_key(self.cfg, self.chain)))
+            (work / resume.FINGERPRINT).write_text(json.dumps({"source": [101, 60.0]}))
+            resume.finish(work)
+            pipeline.process_all([source], self.chain, self.cfg, self.ledger)
+        self.assertEqual(ran, [source])
 
     def test_finished_work_is_removed_but_a_kept_grain_table_stays(self):
         source = self._film()
@@ -5061,7 +5532,18 @@ class TestEssentialParts(unittest.TestCase):
         argv = essential.decode_command(make_chain(), Path("/f.mkv"), [0.0, 0.04], 0.0,
                                         essential.Part(0, 2, (0,)), "bwdif", "yuv420p")
         self.assertNotIn("-ss", argv)
-        self.assertEqual(argv[argv.index("-vf") + 1], "bwdif")
+        self.assertEqual(argv[argv.index("-vf") + 1], "bwdif,setpts=PTS-STARTPTS")
+
+    def test_a_parts_times_count_from_its_first_frame(self):
+        # A video starting 21 ms in, half a frame at 23.976 fps: Y4M's whole-frame
+        # times repeated, and -xerror ended every hardware decode of it.
+        times = [0.021 + i * 1001 / 24000 for i in range(400)]
+        for start in (0, 300):
+            argv = essential.decode_command(make_chain(), Path("/f.mkv"), times, 0.0,
+                                            essential.Part(start, 400, (0,)), "", "yuv420p")
+            # Last, after the selection by the file's own times; and the order
+            # kept, which setpts=N would not, so that -xerror sees frames swapped.
+            self.assertEqual(argv[argv.index("-vf") + 1].split(",")[-1], "setpts=PTS-STARTPTS")
 
     def test_deinterlacing_comes_before_the_selection(self):
         times = [i / 25 for i in range(400)]
@@ -5558,6 +6040,11 @@ class TestHardwareDecode(unittest.TestCase):
                             "Invalid argument\n[out#0/framemd5 @ 0x6] Error muxing a packet\n")
         self.assertEqual(verify._reason(said), "frames came out of timestamp order "
                                                "(2 before 1, in the output's ticks)")
+        said = CommandError(["ffmpeg"], 234, "[vost#0:0/wrapped_avframe @ 0x5] Non-monotonic DTS; "
+                            "previous: 2, current: 2; Error submitting a packet to the muxer: "
+                            "Invalid argument\n")
+        self.assertEqual(verify._reason(said), "two frames came out at the same time "
+                                               "(2, in the output's ticks)")
         # The rest of the run takes the next decoder that passes the check.
         self.assertEqual(self.later, self.VAAPI)
 
@@ -5576,6 +6063,33 @@ class TestHardwareDecode(unittest.TestCase):
         self.assertEqual(self.later, [])
         self.assertIn("failed in software too", "\n".join(logged.output))
         self.assertNotIn("WARNING", "\n".join(logged.output))
+
+    def test_parts_failing_at_once_say_so_once(self):
+        chain, path = make_chain(hardware_decode=("cuda",)), Path("/x.mkv")
+        both = threading.Barrier(2, timeout=10)
+
+        def part() -> None:
+            tries = []
+
+            def attempt() -> None:
+                tries.append(1)
+                if len(tries) == 1:
+                    both.wait()     # both on hardware before either fails
+                if len(tries) < 3:
+                    raise CommandError(["ffmpeg"], 1, "corrupt decoded frame")
+
+            verify.with_fallback(chain, [(path, True)], attempt)
+
+        verify._decoders.clear()
+        verify._passed_over.clear()
+        video = verify._Video("hevc", "yuv420p10le", 600.0, 1920)
+        _, patch = self.sums()
+        with patch, unittest.mock.patch.object(verify, "_video", return_value=video), \
+                self.assertLogs(util.log, "INFO") as logged, \
+                concurrent.futures.ThreadPoolExecutor(2) as pool:
+            for future in [pool.submit(part) for _ in range(2)]:
+                future.result()
+        self.assertEqual(sum("failed in software too" in line for line in logged.output), 1)
 
     def test_a_frame_count_software_misses_too_is_raised(self):
         missed = essential.Mismatch("the estimate did not cover 100 frames")
@@ -6240,14 +6754,14 @@ class TestRegrainScenes(unittest.TestCase):
         argv = encode.build_command(info, Path("/o.mkv"), make_chain(), config.Config(),
                                     Path("/w"))
         with tempfile.TemporaryDirectory() as tmp:
-            notes = pipeline.film_notes(info, info, argv, config.Config(), make_chain(),
-                                        Path(tmp))
+            notes = pipeline.film_notes(info, argv, make_chain(), Path(tmp))
             self.assertNotIn("calibration", notes)
             grain.keep_calibration(Path(tmp), (0.9, 1.0, 1.0), True, (0.9, 1.0, 1.0))
-            self.assertIn("calibration", pipeline.film_notes(info, info, argv, config.Config(),
-                                                             make_chain(), Path(tmp)))
+            self.assertIn("calibration",
+                          pipeline.film_notes(info, argv, make_chain(), Path(tmp)))
         self.assertEqual(notes["encode"]["filters"], "format=yuv420p10le")
         self.assertIn("--crf", notes["encode"]["svt_params"])
+        self.assertEqual(notes["encode"]["pix_format"], "yuv420p10le")
         self.assertEqual(notes["source"]["name"], "Film (1975).mkv")
         self.assertEqual(notes["source"]["bytes"], 20_000_000_000)
         json.dumps(notes)   # it must go into the attachment as it is

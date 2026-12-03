@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import itertools
 import json
 import os
 import tempfile
@@ -82,18 +83,25 @@ class Ledger:
         self.path = path
         self.records: dict[str, Record] = {}
         self.guesses: dict[str, Guess] = {}
+        self._unreadable = False
         self._load()
 
     def _load(self) -> None:
         """Replace what this process holds with what is on disk. A file that cannot
-        be read leaves it as it was, so a bad edit by hand costs nothing more."""
+        be read leaves it as it was, and `save` puts that file aside, so a bad edit
+        by hand costs nothing more."""
+        self._unreadable = False
         if not self.path.is_file():
             self.records, self.guesses = {}, {}
             return
         try:
             raw: dict[str, Any] = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            if not all(isinstance(part, dict) for part in
+                       (raw, raw.get("records", {}), raw.get("estimates", {}))):
+                raise ValueError("not a ledger")
+        except (OSError, ValueError, AttributeError) as exc:
             log.warning("could not read state file %s (%s); not using it", self.path, exc)
+            self._unreadable = True
             return
         records: dict[str, Record] = {}
         guesses: dict[str, Guess] = {}
@@ -147,10 +155,24 @@ class Ledger:
                 json.dump(payload, handle, indent=1, sort_keys=True)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if self._unreadable:
+                self._put_aside()
             os.replace(handle.name, self.path)
         except OSError:
             Path(handle.name).unlink(missing_ok=True)
             raise
+
+    def _put_aside(self) -> None:
+        """Keep a state file that could not be read: it may be one comma short of
+        every film done so far, and saving over it lost them all."""
+        for n in itertools.count(1):
+            aside = self.path.with_name(f"{self.path.name}.unreadable{n if n > 1 else ''}")
+            if not aside.exists():
+                break
+        os.replace(self.path, aside)
+        self._unreadable = False
+        log.warning("the state file that could not be read is kept as %s; mend it and put it "
+                    "back to have its films again", aside)
 
     def get(self, source: Path) -> Record | None:
         return self.records.get(_key(source))

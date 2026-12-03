@@ -343,16 +343,18 @@ def _reason(exc: Exception) -> str:
     initialise VAAPI connection"); the last only that an output could not be
     opened. libva's banner, which QSV prints before anything, is passed over.
 
-    Frames out of timestamp order reach -xerror as the muxer's "Non-monotonic
-    DTS", which reads like a fault in the file: said as what it is. h264_rkmpp
-    does it at the start of a stream counting picture order in steps of 1
-    (TECHNICAL.md, "Rockchip's H.264 output order")."""
+    Frames out of timestamp order, or two at the same time, reach -xerror as the
+    muxer's "Non-monotonic DTS", which reads like a fault in the file: said as what
+    it is. h264_rkmpp puts frames out of order at the start of a stream counting
+    picture order in steps of 1 (TECHNICAL.md, "Rockchip's H.264 output order")."""
     if not isinstance(exc, CommandError):
         return str(exc)[:160]
     said = [re.sub(r"^(\[[^]]*\] *)+", "", line) for line in exc.stderr.strip().splitlines()
             if not line.startswith("libva info:")]
     for line in said:
         if match := re.match(r"Non-monotonic DTS; previous: (-?\d+), current: (-?\d+)", line):
+            if match[1] == match[2]:
+                return f"two frames came out at the same time ({match[1]}, in the output's ticks)"
             return (f"frames came out of timestamp order ({match[1]} before {match[2]}, "
                     "in the output's ticks)")
     return said[0][:160] if said else f"exit {exc.returncode}"
@@ -538,12 +540,15 @@ def with_fallback(chain: Toolchain, decodes: Sequence[tuple[Path, bool]],
     except CommandError as exc:
         if stopped():
             raise
+        keys = [_decoder_key(chain, path, grain) for path, grain in decodes]
         with _decoders_lock:
-            for path, grain in decodes:
-                _decoders[_decoder_key(chain, path, grain)] = ""
-        log.info("  decoding %s failed in software too (%s): not the hardware decoder's "
-                 "doing; decoding in software from now on, past such errors",
-                 " and ".join(sorted({path.name for path, _ in decodes})), _reason(exc))
+            # Parts running at once all fail the same way: said by the first.
+            news = any(_decoders.get(key) != "" for key in keys)
+            _decoders.update(dict.fromkeys(keys, ""))
+        if news:
+            log.info("  decoding %s failed in software too (%s): not the hardware decoder's "
+                     "doing; decoding in software from now on, past such errors",
+                     " and ".join(sorted({path.name for path, _ in decodes})), _reason(exc))
         return attempt()
     if not stopped():
         for path, grain, method in used:

@@ -11,13 +11,15 @@ import math
 import os
 import shlex
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TypeVar
 
+from . import resume
 from .config import Config
 from .probe import MediaInfo
 from .tools import VAPOURSYNTH_CHUNK_METHODS, Toolchain
-from .util import available_memory, log, run, run_watched
+from .util import CommandError, available_memory, log, run, run_watched
 
 # ITU-T H.273 code points, which is what AV1 signals and what SvtAv1EncApp expects.
 # ffprobe reports the names on the left.
@@ -387,6 +389,33 @@ def build_command(
     return argv
 
 
+def denoise_in(filters: str) -> str:
+    """The denoise in an Av1an command's -f, "" without one: what is left of
+    build_command's filters without its others. For an encode kept from a run with
+    other settings, whose own command says what was done to it."""
+    others = ("bwdif=", "tonemapx=", "format=")
+    return ",".join(part for part in filters.removeprefix("-vf ").split(",")
+                    if not part.startswith(others))
+
+
+def as_filtered(cfg: Config, filters: str) -> Config:
+    """`cfg` with the deinterlacing and tonemapping an Av1an command's -f holds. For
+    comparing a source with an encode kept from a run with other settings: it has to
+    go through the filters the encode did."""
+    used: dict[str, dict[str, str]] = {}
+    for part in filters.removeprefix("-vf ").split(","):
+        name, _, options = part.partition("=")
+        used[name] = dict(option.split("=", 1) for option in options.split(":") if "=" in option)
+    dolby_vision = replace(cfg.dolby_vision, profile5="skip")
+    if tonemap := used.get("tonemapx"):
+        dolby_vision = replace(
+            cfg.dolby_vision, profile5="tonemap-sdr", tonemap_algorithm=tonemap["tonemap"],
+            tonemap_desat=float(tonemap["desat"]), tonemap_peak=float(tonemap["peak"]))
+    deinterlace = used.get("bwdif", {}).get("parity", "off")
+    return replace(cfg, encode=replace(cfg.encode, deinterlace=deinterlace),
+                   dolby_vision=dolby_vision)
+
+
 def scene_command(
     chain: Toolchain, cfg: Config, method: str, script: Path, scenes: Path, temp_dir: Path,
 ) -> list[str]:
@@ -496,6 +525,11 @@ def _frame_count(chain: Toolchain, path: Path) -> int:
     return int(out) if out.isdigit() else 0
 
 
+class FramesLost(ValueError):
+    """The encode has not the source's frames, or cannot be read: of no use, however
+    often it is tried."""
+
+
 def keep_source_timing(info: MediaInfo, encoded: Path, chain: Toolchain, work: Path) -> None:
     """Give `encoded` the source's frame times, if the encode lost them.
 
@@ -507,25 +541,34 @@ def keep_source_timing(info: MediaInfo, encoded: Path, chain: Toolchain, work: P
     source's timestamps fit the encode one for one, and mkvmerge writes them in.
     grav1synth and the mux keep them from there.
 
-    Nothing is done for a constant frame rate: the lengths already agree.
+    Nothing is done for a constant frame rate: the lengths already agree. An encode
+    that gives no length has its frames counted, as one that drifted.
     """
     expected = info.video_duration or info.duration
-    actual = _duration(chain, encoded)
-    if not drifted(expected, actual):
-        return
+    try:
+        actual = _duration(chain, encoded)
+        if actual and not drifted(expected, actual):
+            return
+        frames = _frame_count(chain, encoded)
+    except CommandError as exc:
+        if exc.returncode < 0:      # killed, as by a stop: says nothing of the encode
+            raise
+        raise FramesLost(f"the encode cannot be read: {exc.stderr.strip()[-400:]}") from exc
+    if not frames:
+        raise FramesLost("the encode cannot be read: no video frames found in it")
     if not chain.mkvmerge:
         raise ValueError(f"the encode runs {actual:.1f}s against the source's {expected:.1f}s "
                          "and needs mkvmerge to put the source's timing back")
     times = frame_times(chain, info.path)
-    frames = _frame_count(chain, encoded)
     if len(times) != frames:
-        raise ValueError(f"the encode runs {actual:.1f}s against the source's {expected:.1f}s, "
+        raise FramesLost(f"the encode runs {actual:.1f}s against the source's {expected:.1f}s, "
                          f"and its {frames} frames cannot take the source's "
                          f"{len(times)} timestamps")
     stamps = work / "timestamps.txt"
     stamps.write_text(timestamps_v2(times), encoding="ascii")
     retimed = work / "retimed.mkv"
     run([chain.mkvmerge, "-q", "-o", str(retimed), "--timestamps", f"0:{stamps}", str(encoded)])
+    resume.expect(work, retimed)
     os.replace(retimed, encoded)
     log.info("  variable frame rate: the encode ran %.1fs; given the source's frame times "
              "(%.1fs)", actual, expected)

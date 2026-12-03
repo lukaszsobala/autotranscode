@@ -298,8 +298,8 @@ Files it predicts will miss the minimum saving are skipped without encoding.
 | `kill -STOP` / `-CONT` on Av1an's process group | Pause in place without losing anything (`ps -o pgid= -C av1an`). |
 | Power cut | As Ctrl-C, less the chunk in flight. |
 
-Finished chunks, scene detection, the grain estimate and the staged copy are
-kept, so a stop loses seconds of encoding. If a film's encoder settings changed
+Finished chunks, the finished encode, scene detection, the grain estimate and the
+staged copy are kept, so a stop loses seconds of encoding. If a film's encoder settings changed
 since it started, you are asked whether to start again, finish with the old
 settings, or leave it; without a terminal, `library.on_changed_settings`
 decides. A changed source starts again.
@@ -329,8 +329,9 @@ autotranscode clean /media/films
 ```
 
 It removes work directories, staged copies and half-written outputs that no run
-will use again. It keeps work that can be resumed (`--all` removes it too) and
-never touches the film a run is working on.
+will use again. It keeps work that can be resumed, a stopped `regrain`'s included
+(`--all` removes it too), and never touches the film a run is working on. Work whose
+source's folder is missing or empty stays as well: the disk may not be mounted.
 
 ## Staging
 
@@ -391,7 +392,8 @@ one frame per frame). For a file flagged wrongly, name the field order
 - Files whose tracks the mux would refuse: the mux is tried on 5 seconds first.
 - Outputs that already exist: nothing is overwritten. A file that appears under
   the output's name during the encode is kept, and the encode saved beside it.
-- Originals are deleted only with `output.replace_source = true`.
+- Originals are deleted only with `output.replace_source = true`, and then only once
+  the output is on the disk and reads back as long as its source.
 
 ## Configuration
 

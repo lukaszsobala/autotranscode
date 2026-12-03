@@ -550,6 +550,12 @@ above 26.8. The little cores do not pay: they already carry the decoders at abou
 while slowing the four on the big cores from 25 to 21: 104 frames/s in all
 against 100.
 
+On x86 without hyper-threading the slower cores do pay. On a Core Ultra 7 258V (4
+P-cores, 4 E-cores), one process per core on all eight gave 323 frames/s at 1080p
+and 54 at 4K on QSV; four on the P-cores alone were 20% and 19% slower, and 9%
+with software decoding. Ten or twelve processes gained 4% at most. CPUs with
+hyper-threading, where this means a process per thread, have not been tested.
+
 **Scene cuts.** Av1an decodes in software, and the detector itself barely uses a
 second thread. Film A, 1080p H.264:
 
@@ -864,8 +870,23 @@ again in software, still with `-xerror`, which tells whose failure it was:
 - A frame count comes out wrong again: the source's timestamps, not the decoder.
   The failure stands and the decoders are kept.
 
+Parts running at once fail alike, and the log says so once.
+
 A stop (Ctrl-C) during the retry blames nothing. A decode that hangs is caught
 only in calibration, where each window has a time limit.
+
+**Times in the parts' Y4M.** Scene detection and the grain estimate decode a film
+in parts, found by the file's own timestamps (`-copyts`), and ffmpeg rounds a Y4M
+output's times to whole frames. One film's video starts at 21 ms, after its audio,
+which is half a frame at 23.976 fps (20.85 ms). Every frame then fell on the edge
+between two, Matroska's rounding to the millisecond tipped 43,367 of 148,688 onto
+the same one as the frame before, and `-xerror` failed each part with
+"Non-monotonic DTS; previous: 2, current: 2", in software too. The frames
+themselves were right, but the film was decoded in software from there on. Each
+part's times now count from its first frame (`setpts=PTS-STARTPTS`, after the
+selection), which leaves them a fortieth of a frame off at most. Numbering the
+frames instead (`setpts=N`) would also hide frames that come out in the wrong
+order, which `-xerror` is there to stop at (see Rockchip's below).
 
 `h264_qsv` cannot seek into an open GOP: on iHD 26.3.5 it fails with
 "video_get_buffer: image parameters invalid" when the decode starts at a
@@ -1240,6 +1261,11 @@ starts is given a locale verified to exist, so transcodes are immune.
 
 - **Within a file**: Av1an keeps completed chunks under `work_dir`, so an
   interrupted encode restarts from the chunk it was on.
+- **After the encode**, Av1an joins the chunks into `encoded.mkv` and deletes them,
+  and the grain estimate, calibration and the mux are still to come. The encode's
+  size is then noted in `encode.json`, and a rerun that finds it whole goes
+  straight to the grain. Up to 0.4.4 every run began by deleting `encoded.mkv`, so a
+  stop during the grain estimate encoded the film again from its first frame.
 - **The scene list** is kept beside the chunks, not inside Av1an's temp directory.
   Av1an resumes only once it has written its chunk list, which comes after scene
   detection (and, with `hybrid`, after its keyframe scan and split). Stopped before
@@ -1312,7 +1338,19 @@ rerun, before anything else:
   follow `library.on_changed_settings`: `ask` on the terminal (without one, leave
   the file for now), `restart` keeping the index, `continue` with the stored flags
   put back on the command line (remembered, so a rerun does not ask again), or
-  `skip`. A file left for now keeps its chunks and its staged copy.
+  `skip`. A file left for now keeps its chunks and its staged copy. After `continue`,
+  the grain step and the settings noted in the film go by those flags too: the source
+  is compared through the same deinterlacing and tonemapping, and a denoised encode
+  gets its grain back even if `grain.mode` is `never` by then.
+
+A finished encode follows the same rules, except that the file Av1an was reading
+may be gone. It keeps the scene list it was cut by, whatever the scene settings
+are now, since its grain is drawn scene by scene. `encode.json` holds its size in
+bytes, so one cut short is made again, and every run compares its length with the
+source's (`encode.keep_source_timing`). One whose frames turn out not to be the
+source's, or that ffprobe cannot read, is not kept. While the source's frame times
+are being put into it, both the old and the new file's sizes are noted, so a stop
+between the two keeps it. Damage inside the file is not looked for.
 
 Staging does not change the work directory, the output path or the ledger entry,
 so switching it on or off keeps half-finished work for as long as the file it was
@@ -1323,7 +1361,14 @@ complete, so a half-written file can never be read as "already transcoded". With
 staging on, the mux is written to the staging directory, usually another
 filesystem, so moving it is a copy: that copy also goes to `.part` beside the
 destination and is renamed once whole. A stop partway through removes the
-`.part`; a power cut leaves it for `clean`.
+`.part`; a power cut leaves it for `clean`. It is flushed to the disk before the
+rename, since the encode it was made from is deleted next, and the source too with
+`output.replace_source`. The source then goes only if the output reads back within
+a second, or a thousandth, of its length.
+
+A `state.json` that cannot be read is moved to `state.json.unreadable` before the
+next change is saved. It used to be overwritten, so a comma lost in a hand edit
+cost the record of every film.
 
 The one weak spot is a power cut, not a signal. Av1an rewrites `done.json` in place
 after each chunk (`File::create` then `write_all`, with no rename), so losing power

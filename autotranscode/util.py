@@ -209,6 +209,20 @@ def run(
     return result
 
 
+def flush(path: Path) -> None:
+    """Wait until `path`, a file or a folder's entries, is on the disk. Some network
+    and FUSE filesystems cannot say for a folder, which is no reason to fail."""
+    try:
+        handle = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+    except OSError:
+        if not path.is_dir():
+            raise
+
+
 MIB = 1024 * 1024
 
 

@@ -215,7 +215,8 @@ def _rockchip_video_engine() -> bool:
 # A core counts as big when it has at least this share of the fastest core's
 # capacity. An RK3588's A55s have about 0.4 of an A76, and pinning to the A76s
 # made verify 2.8x faster. A Core Ultra 7 258V's E-cores have 0.66 of its P-cores,
-# close enough that leaving them out would cost more than it saves. A share
+# and leaving them out made the grain estimate 9-20% slower (TECHNICAL.md, "Speed
+# on the RK3588"). Not tested on a CPU with hyper-threading. A share
 # rather than equality, too, because Intel reports its favoured cores a little
 # higher (1024 against 1005 on that chip): equality picked two P-cores of four.
 BIG_CORE_SHARE = 0.5
