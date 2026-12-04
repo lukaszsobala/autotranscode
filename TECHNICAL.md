@@ -1327,8 +1327,10 @@ and does the rest, with the same text on the page.
 `autotranscode update` queues a newer release, or installs it straight away when nothing
 is running; `--check` only says whether there is one (exit code 1 when there is). A
 checkout with changes of its own is left alone. jellyfin-ffmpeg and mkvmerge come from
-the system's package manager, not from `update`. In Docker, update the checkout and
-rebuild the image.
+the system's package manager, not from `update`. In Docker, run
+`git pull` in the checkout and then `docker compose pull`, or `docker compose build` if
+you build the image yourself. A container that is running keeps the old image until
+you stop it and run it again.
 
 `update` writes `update.queued` into the work directory and nothing else. `run`
 notes the videos that already had work under way when it began, which go first.
@@ -1647,3 +1649,23 @@ On an RK3588, `compose.rk3588.yaml` passes the video engine through, for
 hides, so that `machine.profile = "auto"` finds `rk3588`. A container on Linux is
 an ordinary process with its own view of the system, not a VM, so encoding in it
 should run at native speed.
+
+### The images on Docker Hub
+
+`urostor/autotranscode` has a tag for each release, `X.Y.Z`, and `latest` for the newest.
+`edge`, when there is one, is a trial build from before a release. Each is one name for
+two images, and Docker takes the one for the machine: `X.Y.Z-amd64` and `X.Y.Z-arm64`.
+
+`scripts/docker-publish.sh` makes them, once the release is tagged. Both architectures
+are built on a machine of their own, as emulating one takes hours:
+
+```bash
+git fetch --tags && git switch --detach vX.Y.Z
+scripts/docker-publish.sh build X.Y.Z     # on each of the two: build, run doctor
+scripts/docker-publish.sh push X.Y.Z      # on each of the two: upload (docker login first)
+scripts/docker-publish.sh join X.Y.Z      # once: make X.Y.Z, and move latest to it
+```
+
+Distributing the image means distributing the tools in it. Their licences, where their
+source is, and the script and patch they were built with are in
+`/usr/share/doc/autotranscode`, which `scripts/image-licenses.sh` fills during the build.

@@ -1,6 +1,6 @@
 # autotranscode in a container. Copy .env.example to .env and fill it in, then:
 #
-#   docker compose build
+#   docker compose pull       # or `docker compose build`, to build the image yourself
 #   docker compose run --rm autotranscode doctor
 #   docker compose run --rm autotranscode run /path/to/library
 #
@@ -9,8 +9,9 @@
 
 services:
   autotranscode:
+    image: urostor/autotranscode:${AUTOTRANSCODE_VERSION:-latest}
+    # `docker compose build` makes the image from this checkout, under the same name.
     build: .
-    image: autotranscode:local
     # Files come out owned by you rather than by root. Docker Desktop on a Mac
     # maps ownership to your account whatever this says.
     user: "${UID:-1000}:${GID:-1000}"

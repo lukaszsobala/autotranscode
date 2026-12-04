@@ -108,9 +108,17 @@ to look at first:
 
 ## Docker
 
-The image holds the same tools, and you build it yourself, on amd64 or arm64. In the
-checkout, copy `.env.example` to `.env` and fill it in: paths, time zone, user and
-hardware. The paths have to exist, and your user has to be able to write to the folders:
+The image holds the same tools, ready to run on amd64 and arm64. It is
+[urostor/autotranscode](https://hub.docker.com/r/urostor/autotranscode) on Docker Hub.
+Get the files that set it up:
+
+```bash
+git clone https://github.com/lukaszsobala/autotranscode && cd autotranscode
+cp .env.example .env
+```
+
+Fill in `.env`: paths, time zone, user and hardware. The paths have to exist, and your
+user has to be able to write to the folders:
 
 | In `.env` | For example | In the container | What it is |
 |---|---|---|---|
@@ -123,7 +131,7 @@ hardware. The paths have to exist, and your user has to be able to write to the 
 Then, with your `LIBRARY` in place of `/media/videos`:
 
 ```bash
-docker compose build              # tens of minutes
+docker compose pull               # download the image; again later to update it
 docker compose run --rm autotranscode doctor
 docker compose run --rm -d --name transcode autotranscode run /media/videos
 docker logs -f transcode          # watch it
@@ -144,6 +152,9 @@ directory = "/staging"
 
 Leave `paths` as it is. To decode on hardware, remove the `#` from the `COMPOSE_FILE`
 line for your machine in `.env`.
+
+To build the image yourself, run `docker compose build` in place of
+`docker compose pull`. It can take tens of minutes.
 
 ## Hardware decoding
 

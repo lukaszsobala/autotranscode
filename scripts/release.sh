@@ -127,3 +127,4 @@ git push origin "refs/tags/$tag"
 printf '%s\n\n%s\n' "$(cat "$notes_file")" "$notes" \
   | gh release create "$tag" --title "autotranscode $version" --notes-file - --verify-tag \
   || die "no GitHub release page, though the tag, which \`update\` reads, is pushed. Run this again to make the page"
+printf 'Next, the Docker image: scripts/docker-publish.sh says how\n'
