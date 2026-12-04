@@ -466,7 +466,7 @@ stage_svtfg() {
   into_prefix() { if [[ -w ${PREFIX} || ! -e ${PREFIX} ]]; then "$@"; else as_root "$@"; fi; }
   into_prefix mkdir -p "$PREFIX/bin"
   into_prefix install -m 755 "$built" "$PREFIX/bin/SvtFgEssential"
-  # Its --version names the tool (1.0.0), not the estimator, which lives in the
+  # Its --version names the tool, not the estimator, which lives in the
   # codec library and changes with Essential's releases: this is how `doctor`
   # knows which it is.
   printf '%s\n' "$SVTFG_COMMIT" | into_prefix tee "$PREFIX/bin/SvtFgEssential.commit" >/dev/null

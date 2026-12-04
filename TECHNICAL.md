@@ -542,6 +542,9 @@ the staged source.
 
 ### Speed on the RK3588
 
+The estimate's speeds here are SvtFgEssential 1.0.0's. 1.1.0 takes about half the
+CPU time on x86 (see [Why SvtFgEssential is pinned](#why-svtfgessential-is-pinned)).
+
 **The estimate.** SvtFgEssential's automatic analysis is single-threaded: 20
 frames/s for 1080p on one Cortex-A76, 25 for 8-bit input, decoding included, so
 one process runs per big core. Equal parts left cores idle at the end: Film A
@@ -1359,6 +1362,40 @@ RK3588, where 4.1 and 4.2 added NEON kernels.
 defaults. 4.3.1, the pin now, is a speed release: at these settings on the RK3588
 it writes the same bitstream as 4.3.0, byte for byte (three 1080p excerpts and a
 4K HDR10 clip), 2-6% faster, most at 4K.
+
+### Why SvtFgEssential is pinned
+
+Its analysis decides how strong the grain is at each brightness, and a release can
+change that. 1.1.0, the pin now, reworked it around scene cuts, fast motion, flashes
+and black bars, so it was compared with 1.0.0 on 16 excerpts of 600 to 1,200 frames
+from ten videos, nine in 1080p and one in 4K HDR10. Each went through the estimate
+and the calibration a run does, with both releases on the same encode:
+
+| | 1.0.0 | 1.1.0 |
+|---|---|---|
+| CPU time a frame, 1080p | 13-19 ms | 5-11 ms |
+| CPU time a frame, 4K | 68 ms | 37 ms |
+| strength against the source's across brightness, mean error | 0.086 | 0.071 |
+| strength against the source's from frame to frame, spread | 0.191 | 0.192 |
+
+The CPU times are the estimator's alone, on a Core Ultra 7 258V that was also
+encoding. The error is the rms, over five bands of luma weighted by their flat
+pixels, of the log of the grain added over the grain the encode lost; the spread is
+the standard deviation of the same log over frames.
+
+The error fell in ten excerpts, rose in four and stayed in two. Most of the gain is
+one black-and-white film, whose shadows had 32% and 48% too much grain in two
+excerpts and now have 4% and 23%. Without it the mean error is 0.065 and 0.070: no
+real difference. The worst step back was an excerpt whose darkest flat areas went
+from 4% too much grain to 26%. In the two frames compared by eye that could not be
+seen at normal brightness, and only just at four times it.
+
+What the parts rely on still holds: over 752 frames with seven scenes, parts joined
+differed from one pass in 13 frames, by 0.03% of luma's strength on average over
+all of them.
+
+A new pin makes every encode due again for `regrain`. A change this small is no
+reason to run it.
 
 ### Why grav1synth is patched
 

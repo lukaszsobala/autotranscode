@@ -62,11 +62,14 @@ stage = "grav1synth"
 # SvtFgEssential, SVT-AV1-Essential's standalone film grain estimator: the grain
 # table for grain.estimator = "svtfg", the default. Only this tool is built from
 # Essential; mainline SVT-AV1 stays the encoder, as Essential changes defaults the
-# CRF and variance-boost tuning depends on. The commit of v4.3.1-Essential, the
-# first release with automatic analysis (--strength -1). The tool's own version
-# (1.0.0) does not move with the estimator, which lives in the codec library, so
-# bootstrap records the commit beside the binary, in SvtFgEssential.commit.
-version = "9f7ebdc5ffbe3c135b223dd618d5155b43427703"
+# CRF and variance-boost tuning depends on. The commit of
+# v4.3.1-fgs_hotfix-Essential (SvtFgEssential 1.1.0): about twice as fast as
+# v4.3.1-Essential, the first release with automatic analysis (--strength -1), and
+# as close to the source's grain (TECHNICAL.md, "Why SvtFgEssential is pinned").
+# The estimator lives in the codec library and can change without the tool's own
+# version, so bootstrap records the commit beside the binary, in
+# SvtFgEssential.commit.
+version = "2a341eb3ac218bfabbf20dc8e5a80ce20370c76c"
 accept = "exact"
 enforce = true
 stage = "svtfg"

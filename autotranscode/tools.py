@@ -417,8 +417,8 @@ LSMASH_COMMIT_FILE = "LSMASHSource.commit"
 
 
 # Written by scripts/bootstrap.sh beside SvtFgEssential: the SVT-AV1-Essential
-# commit it was built from. The tool's --version names only the tool (1.0.0),
-# which stays put while the estimator in the codec library changes.
+# commit it was built from. The tool's --version names only the tool,
+# and the estimator in the codec library can change without it.
 SVTFG_COMMIT_FILE = "SvtFgEssential.commit"
 
 
