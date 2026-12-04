@@ -174,10 +174,10 @@ this for good, and in Docker.
 
 ## Film grain
 
-Encoders smooth grain away and leave a waxy picture. autotranscode measures what was
-lost, scene by scene, and describes it in the AV1 stream, and the player draws it again
-during playback. Grainy videos are also smoothed a little before the encode, which
-saves space.
+Encoders smooth grain away and leave a waxy picture. AV1 has an answer: describe the
+grain in a few numbers, and let the player draw it again during playback. The hard part
+is finding the right numbers. autotranscode doesn't guess them from a preset: it measures
+what each encode lost, draws the grain, checks it against the source and corrects it.
 
 **Night of the Living Dead** (1968, public domain), two minutes of the 1080p Blu-ray,
 79% smaller. One frame at 2x: the source, the encode without its grain, and the encode
@@ -188,14 +188,31 @@ as a player shows it.
 [More examples](docs/grain-examples.md) show Apollo 11, John F. Kennedy at Rice
 University and Charade, with measurements and the grain on its own.
 
-What AV1 grain cannot do:
+### How the grain is made
+
+![How the grain is made: split the video into scenes; for each scene encode, estimate, measure, draw and correct; then write the grain, for the player to draw](docs/grain-pipeline.svg)
+
+| Step | Why it is there |
+|---|---|
+| **1. Split** | Grain changes from shot to shot: another light, another camera. Each scene gets grain of its own, and a cut never mixes two. It also lets scenes be encoded and estimated in parallel. |
+| **2. Encode** | Grain is random, so it hardly compresses: keeping it would take most of the file. Grainy videos are also smoothed a little first, which saves more. |
+| **3. Estimate** | Film grain is stronger at some brightnesses than at others, and varies within a scene too, so it is estimated all the way through the video, not once from a sample. |
+| **4. Measure** | The estimate sees only the source. Comparing the source with the encode, in flat areas where grain is not mistaken for detail, shows how much is really missing and how soft it was. An encode that lost no grain gets none. |
+| **5. Draw** | Players build a frame's grain from one small pattern, and a poor pattern shows as swirls or a grid. autotranscode uses the kind of AV1 grain that repeats least, and gives every frame a new pattern from the best 256 of the 65,536 that AV1 has. |
+| **6. Correct** | Even a good estimate is off, and differently in every scene. The drawn grain is measured the same way as the lost grain, and its strength is corrected: at each brightness for the picture's light and dark, and as a whole for its colour. |
+| **7. Write** | The grain is a few numbers in each frame's header, so it adds very little to the file. The picture is not touched, so `regrain` can give a finished video better grain later, in a fraction of the encode's time. |
+
+[TECHNICAL.md](TECHNICAL.md#why-film-grain-gets-special-treatment) has the measurements
+behind each step, and what was tried and dropped.
+
+### What AV1 grain cannot do
 
 - **It needs a player that draws it.** dav1d does (mpv, VLC, desktop browsers). Some
   hardware decoders do not, and show the smoother picture.
 - **It cannot match coarse grain.** It comes out finer than the source's.
 - **It repeats within a frame**, which can show as faint patterns when paused.
-- **It is matched scene by scene**, so it can be a little too strong or weak in the
-  brighter or darker parts of a picture.
+- **It is matched on a few frames of each scene**, so it can be a little too strong or
+  weak in places.
 
 ## How it works
 
