@@ -283,8 +283,9 @@ Intel" under [Hardware](#hardware-the-encode-in-software-decoding-where-it-is-ex
 ### Grain texture
 
 With `grain.texture = "lag1"`, the default, SvtFgEssential's table keeps its
-scaling curves -- how strong the grain is at each brightness -- and everything
-else about the grain is chosen afresh: its texture, its seeds and its strength
+scaling curves -- how strong the grain is at each brightness -- as a start, and
+everything else about the grain is chosen afresh: its texture, its seeds and its
+strength, which also corrects luma's curve
 (`scenegrain.apply_lag1`, `texture.py`).
 
 **What was wrong.** SvtFgEssential fits AR coefficients of lag 3: each grain
@@ -410,10 +411,40 @@ Over the four public-domain excerpts in
 [docs/grain-examples.md](docs/grain-examples.md), measured on every 48th frame of
 the finished files, the grain put back in flat areas was 102% (Night of the
 Living Dead), 94% (Apollo 11), 97% (JFK) and 105% (Charade) of the grain lost.
-Calibration scales the estimate's brightness curve but never reshapes it, and on
-Charade it shows: 103% in the darkest flat areas (10-bit luma 64-127, 79% of what
-was measured), 107% at 128-191 and 119% at 192-255. Too few brighter areas were
-flat to measure.
+Those files were made when calibration scaled the estimate's brightness curve but
+never reshaped it, and on Charade it showed: 103% in the darkest flat areas (10-bit
+luma 64-127, 79% of what was measured), 107% at 128-191 and 119% at 192-255.
+
+**Strength by brightness.** So luma's curve is now corrected at each brightness too
+(`texture.Sums.shape`, `texture.bent`). The same flat blocks, lost and added grain
+alike, are also summed by the block's mean in the encode, in 32 bins over the 10-bit
+range. Once the scene's factor is taken out, what is left of lost over added in each
+bin bends the curve there: first for the whole video, then for each scene around the
+video's shape. A bin shares its neighbours' blocks (a Gaussian of 32 levels) and
+carries 64 blocks' worth of "leave it as it is", so a handful of blocks bends nothing
+much, and no bin moves more than three times up or down. The curve gets a point at
+every bin centre, and the points it misses least are dropped until AV1's 14 are left.
+
+Ten excerpts of 449 to 1,200 frames from ten videos, nine in 1080p and one in 4K
+HDR10, were given grain three ways on the same encode. They were measured on every
+fourth frame, without the frames calibration reads. The error is the rms, over scenes
+and bands of 64 luma levels weighted by their flat blocks, of the log of the grain
+added over the grain lost:
+
+| | mean error | the 4K HDR10 excerpt |
+|---|---|---|
+| SvtFgEssential 1.0.0, a factor per scene | 0.114 | 0.419 |
+| SvtFgEssential 1.1.0, a factor per scene | 0.105 | 0.339 |
+| SvtFgEssential 1.1.0, and the curve corrected | 0.078 | 0.246 |
+
+Nine came out better than with 1.0.0 and a factor per scene, one slightly worse
+(0.072, then 0.083). What is left is mostly in brightnesses few flat blocks have. In
+the 4K excerpt, areas at 704-735 got 3.5 times the grain they lost: 0.92 against 0.27
+(rms, 10-bit), in 0.2% of the scene's flat blocks, of which calibration had seen two.
+Both are less than one 10-bit level, so it was left alone.
+
+Chroma keeps its one factor per scene and plane: correcting it by luma's brightness
+helped some excerpts and hurt others.
 
 **What it guards against.**
 
@@ -1369,7 +1400,7 @@ Its analysis decides how strong the grain is at each brightness, and a release c
 change that. 1.1.0, the pin now, reworked it around scene cuts, fast motion, flashes
 and black bars, so it was compared with 1.0.0 on 16 excerpts of 600 to 1,200 frames
 from ten videos, nine in 1080p and one in 4K HDR10. Each went through the estimate
-and the calibration a run does, with both releases on the same encode:
+and the calibration of 0.4.6 (a factor per scene, the curve not corrected), with both releases on the same encode:
 
 | | 1.0.0 | 1.1.0 |
 |---|---|---|

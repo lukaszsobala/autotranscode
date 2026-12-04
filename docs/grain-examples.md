@@ -99,10 +99,10 @@ where the encode differs from the source in more than grain.*
   only with longer filters, and the longer the filter, the plainer the repeats:
   blotches, arcs, swirls. autotranscode stops before they show, so where the source's
   grain is coarse, the grain put back is finer.
-- **Its strength is matched scene by scene, not by brightness.** AV1 lets grain
-  vary with brightness, and the estimate of the source's grain sets that curve;
-  calibration only scales it. In Charade the result is about right in the darkest
-  areas and a fifth too strong in lighter ones.
+- **Its strength is matched on a few frames of each scene.** AV1 lets grain vary
+  with brightness, and autotranscode matches that too, but only in flat areas of the
+  frames it measures. A brightness that is rare there can get somewhat too much or
+  too little.
 - **The player has to draw it**, as above. A player that does not shows the
   smoother encode.
 
