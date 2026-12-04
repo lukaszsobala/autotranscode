@@ -87,11 +87,6 @@ done_with() {
 case "$(uname -s)" in
   Linux)
     OS=linux
-    command -v apt-get >/dev/null || die "this script installs with apt-get (Debian, Ubuntu \
-and derivatives). On another distribution install by hand: build tools, cmake, nasm, \
-pkg-config, mkvtoolnix, Python 3.11+ and the ffmpeg development headers, then run the \
-ffmpeg, svtav1, vapoursynth, lsmash, av1an, grav1synth, svtfg and scenechange stages, which need no package \
-manager."
     JOBS="${JOBS:-$(nproc)}"
     ;;
   Darwin)
@@ -130,6 +125,12 @@ stage_deps() {
     brew install "${DEPS_BREW[@]}"
     return
   fi
+  # Only this stage needs apt-get: without it the others still run when named.
+  command -v apt-get >/dev/null || die "the deps stage installs with apt-get (Debian, Ubuntu \
+and derivatives). On another distribution use Docker (see README.md), or try it by hand. Install a C and C++ compiler, clang with \
+libclang, cmake, nasm, pkg-config, autoconf, automake, libtool, git, curl, mkvtoolnix, Python 3.11+ \
+and the development files of Python, zlib and ffmpeg, then name the other stages: \
+$0 ffmpeg svtav1 vapoursynth lsmash av1an grav1synth svtfg scenechange verify"
   as_root apt-get update
   as_root apt-get install -y --no-install-recommends "${DEPS_APT[@]}"
 }
@@ -190,7 +191,7 @@ in its recent releases"
 stage_ffmpeg() {
   log "Installing jellyfin-ffmpeg ${FFMPEG_MAJOR} (has tonemapx and libvmaf, and rkmpp on Rockchip boards)"
   FFMPEG_BIN=/usr/lib/jellyfin-ffmpeg/ffmpeg
-  if [[ $OS == mac ]]; then
+  if [[ $OS == mac ]] || ! command -v apt-get >/dev/null; then
     install_portable_ffmpeg
   else
     local id like codename arch
@@ -354,9 +355,9 @@ stage_vapoursynth() {
 
 stage_lsmash() {
   # L-SMASH-Works' VapourSynth plugin, for encode.chunk_method "lsmash" (which
-  # "auto" picks when it loads). It indexes a film in seconds and hands Av1an exact
+  # "auto" picks when it loads). It indexes a video in seconds and hands Av1an exact
   # frames. Without it Av1an falls back to hybrid, which first decodes the whole
-  # film on one core to find its keyframes: about ten hours for 4K on an RK3588.
+  # video on one core to find its keyframes: about ten hours for 4K on an RK3588.
   log "Building the L-SMASH-Works VapourSynth plugin"
   mkdir -p "$BUILD_DIR"
   local src="$BUILD_DIR/lsmash-works"
@@ -518,7 +519,7 @@ Next steps:
   #   echo 'export PATH="\$HOME/.local/bin:\$HOME/.cargo/bin:\$PATH"' >> ~/.profile
   ${python} -m venv .venv && .venv/bin/pip install -e .
   cp config.example.toml ~/.config/autotranscode.toml
-  .venv/bin/autotranscode measure /path/to/a/few/films
+  .venv/bin/autotranscode measure /path/to/a/few/videos
   # calibrate grain.threshold_db from those numbers, then:
   .venv/bin/autotranscode run /path/to/library
 EOF

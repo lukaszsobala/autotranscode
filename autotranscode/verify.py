@@ -338,6 +338,19 @@ def _frame_sums(chain: Toolchain, path: Path, decode: Sequence[str], start: floa
     return [line for line in out.splitlines() if line and not line.startswith("#")]
 
 
+def _decode_on_vulkan(chain: Toolchain, path: Path, decode: Sequence[str]) -> None:
+    """Decode a frame that has to come out on the Vulkan device, or raise CommandError.
+
+    Where Vulkan cannot take a file, ffmpeg decodes H.264 and HEVC in software and
+    says nothing: a profile the driver lacks (10-bit H.264 on Intel), or a build
+    without that codec's Vulkan decoder, which its lists do not show. Those frames
+    match software's, and would keep QSV from being tried."""
+    run([chain.ffmpeg, "-hide_banner", "-nostats", "-v", "error", *decode,
+         "-hwaccel_output_format", "vulkan", "-i", str(path),
+         "-map", "0:v:0", "-an", "-sn", "-dn", "-frames:v", "1",
+         "-vf", "format=vulkan", "-f", "null", "-"])
+
+
 def _reason(exc: Exception) -> str:
     """Why a decode failed, in a line. ffmpeg's first says why ("Failed to
     initialise VAAPI connection"); the last only that an output could not be
@@ -369,6 +382,11 @@ def _same_as_software(chain: Toolchain, path: Path, method: str, video: _Video,
     off = [] if grain else GRAIN_OFF
     hardware = [*hardware_args(method, video.codec), *off]
     software = [*software_decode_args(chain, video.codec), *off]
+    if method == "vulkan":
+        try:
+            _decode_on_vulkan(chain, path, hardware)
+        except CommandError as exc:
+            return f"failed: {_reason(exc)}"
     for share in CHECK_AT:
         start = video.duration * share
         try:
@@ -405,16 +423,20 @@ def _has_decoder(chain: Toolchain, method: str, video: _Video, grain: bool) -> b
     VideoToolbox are asked whatever the film, and the check answers.
 
     AV1 with its film grain drawn is left to dav1d on every machine. av1_rkmpp
-    drew it exactly over whole films, one decode at a time, yet with a
-    calibration window per core it gave some windows' frames less grain in 3
-    runs of 8 (TECHNICAL.md, "AV1 on the video engine"). The check, one decode at
-    a time, passes such a decoder, and calibration reads the missing grain as
-    grain too weak and scales it up: one 4K film came out at x2 instead of x0.7.
+    drew it exactly over whole films, one decode at a time, yet seven 4K 10-bit
+    decodes at once run it out of addresses, and it then gives wrong pictures
+    without an error (TECHNICAL.md, "AV1 on the video engine"). The check, one
+    decode at a time, passes such a decoder, and calibration, with a window per
+    core, read those pictures as grain too weak and scaled it up: one 4K film
+    came out at x2 instead of x0.7.
     """
     if video.codec == "av1" and grain:
         return False
     if method == "qsv":
         return f"{video.codec}_qsv" in chain.decoders
+    if method == "vulkan":
+        # The driver lacks the others; _decode_on_vulkan asks about the film itself.
+        return video.codec in chain.vulkan_codecs
     if method != "rkmpp":
         return True
     # av1_rkmpp has no way to leave film grain off, and grain on is ruled out above.

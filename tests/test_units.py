@@ -371,8 +371,10 @@ class TestSkipRules(unittest.TestCase):
             with self.assertRaisesRegex(pipeline.SkipFile, "pixel format"):
                 pipeline.check_skip(make_info(pix_fmt=bad), Path("/out/x.mkv"), self.cfg)
 
-    def test_skips_short_clips(self):
-        info = make_info(duration=12.0)
+    def test_skips_short_clips_only_where_asked_to(self):
+        info = make_info(duration=0.5)
+        pipeline.check_skip(info, Path("/out/x.mkv"), self.cfg)
+        self.cfg.library.min_duration_sec = 60.0
         with self.assertRaisesRegex(pipeline.SkipFile, "shorter than"):
             pipeline.check_skip(info, Path("/out/x.mkv"), self.cfg)
 
@@ -2126,7 +2128,7 @@ class TestGrainRetention(unittest.TestCase):
         self.assertEqual(verify.ffmpeg_argv(make_chain()), ["ffmpeg"])
 
     def test_av1_stays_off_the_video_engine(self):
-        # With its grain av1_rkmpp dropped some under load; without, it cannot.
+        # Many at once, av1_rkmpp gives wrong pictures; and it always draws the grain.
         self.assertEqual(self.decoder("av1", grain=True), [])
         self.assertEqual(self.decoder("av1", grain=False), [])
 
@@ -2556,6 +2558,26 @@ class TestToolchainVersions(unittest.TestCase):
         chain = tested_chain(ffmpeg_version="7.1.2-Jellyfin", svtfg=None, mkvmerge=None)
         # Apt's stages count here, unlike in `update`: mkvmerge comes with deps.
         self.assertEqual(versions.to_install(chain), "deps ffmpeg svtfg")
+
+    @unittest.skipUnless(sys.platform == "linux", "apt-get is only asked for on Linux")
+    def test_bootstrap_without_apt_stops_only_the_stage_that_needs_it(self):
+        script = Path(__file__).parent.parent / "scripts" / "bootstrap.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            # A PATH with what the script runs before its stages, and no apt-get.
+            for name in ("awk", "bash", "cut", "dirname", "nproc", "uname"):
+                (Path(tmp) / name).symlink_to(shutil.which(name))
+            # find_python finds none here, so every stage named is run.
+            env = {"PATH": tmp, "HOME": tmp}
+            deps = subprocess.run([shutil.which("bash"), str(script), "deps"],
+                                  capture_output=True, text=True, env=env)
+            verify = subprocess.run([shutil.which("bash"), str(script), "verify"],
+                                    capture_output=True, text=True, env=env)
+        self.assertEqual(deps.returncode, 1)
+        self.assertIn("the deps stage installs with apt-get", deps.stderr)
+        # Its own error, so it was reached.
+        self.assertEqual(verify.returncode, 1)
+        self.assertNotIn("apt-get", verify.stderr)
+        self.assertIn("needs Python 3.11 or newer", verify.stderr)
 
     def test_run_refuses_an_untested_toolchain_before_any_film(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3967,6 +3989,7 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
         self.assertEqual(len(self._run_counting()), 4)
 
     def test_only_skips_for_what_the_file_is_carry_the_skip_settings(self):
+        self.cfg.library.min_duration_sec = 60.0
         key = pipeline.skip_key(self.cfg)
         out = self.root / "out.mkv"
         for info, settings in ((make_info(codec="av1"), key),
@@ -5975,8 +5998,8 @@ class TestHardwareDecode(unittest.TestCase):
         self.assertEqual(calls[:2], [["-xerror", "-hwaccel", "cuda", *extra], extra])
 
     def test_av1_grain_is_drawn_by_dav1d_on_every_machine(self):
-        # av1_rkmpp passed the check and still dropped grain under load, so
-        # calibration scaled one film's grain to x2 instead of x0.7.
+        # av1_rkmpp passed the check and still gave wrong pictures with many
+        # decodes at once, so calibration scaled one film's grain to x2 instead of x0.7.
         for chain in (make_chain(hardware_decode=("cuda",)),
                       make_chain(rkmpp_decoders={"av1_rkmpp"}, hardware_decode=("rkmpp",)),
                       make_chain(decoders={"av1_qsv"}, hardware_decode=("qsv", "vaapi"))):
@@ -6182,10 +6205,73 @@ class TestHardwareDecode(unittest.TestCase):
         self.assertEqual(self.chain_with("auto", both), ())
         self.assertEqual(self.chain_with("qsv", both, {"dri"}), ("qsv",))
 
+    def test_vulkan_comes_before_qsv_where_the_driver_decodes(self):
+        three = {"vulkan", "qsv", "vaapi"}
+        self.assertEqual(self.chain_with("auto", three, {"dri"}, vulkan={"h264"}),
+                         ("vulkan", "qsv", "vaapi"))
+        # Without ANV_DEBUG=video-decode the device opens and decodes nothing.
+        self.assertEqual(self.chain_with("auto", three, {"dri"}), ("qsv", "vaapi"))
+        self.assertEqual(self.chain_with("vulkan", three, {"dri"}), ())
+
+    def test_vulkan_on_another_gpu_only_when_asked_for(self):
+        both = {"vulkan", "vaapi"}
+        self.assertEqual(self.chain_with("auto", both, {"dri"}, vulkan={"h264"}, intel=False),
+                         ("vaapi",))
+        self.assertEqual(self.chain_with("vulkan", both, {"dri"}, vulkan={"h264"}, intel=False),
+                         ("vulkan",))
+
+    def test_vulkan_only_for_the_codecs_the_driver_has(self):
+        chain = make_chain(decoders={"hevc_qsv"}, vulkan_codecs={"h264"},
+                           hardware_decode=("vulkan", "qsv"))
+        _, patch = self.sums()
+        with patch, unittest.mock.patch.object(verify, "run") as ran:
+            self.assertEqual(decode_with(chain, "h264", matching=False),
+                             ["-xerror", "-hwaccel", "vulkan"])
+            self.assertEqual(ran.call_count, 1)
+            self.assertEqual(decode_with(chain, "hevc", matching=False),
+                             ["-xerror", "-c:v", "hevc_qsv"])
+            self.assertEqual(ran.call_count, 1, "only Vulkan is asked for a frame on its device")
+
+    def test_vulkan_falling_back_to_software_gives_way_to_qsv(self):
+        # The driver has the codec, but ffmpeg decodes this film in software: a build
+        # without the Vulkan decoder, or 10-bit H.264. Those frames would match.
+        chain = make_chain(decoders={"h264_qsv"}, vulkan_codecs={"h264"},
+                           hardware_decode=("vulkan", "qsv"))
+        calls, patch = self.sums()
+        failure = CommandError(["ffmpeg"], 218, "[h264 @ 0x5] Failed setup for format vulkan: "
+                               "hwaccel initialisation returned error.\n")
+        with patch, unittest.mock.patch.object(verify, "run", side_effect=failure) as ran, \
+                self.assertLogs(util.log, "INFO") as logged:
+            self.assertEqual(decode_with(chain, "h264", matching=False),
+                             ["-xerror", "-c:v", "h264_qsv"])
+        argv = ran.call_args.args[0]
+        self.assertEqual(argv[argv.index("-hwaccel_output_format") + 1], "vulkan")
+        self.assertEqual(argv[argv.index("-vf") + 1], "format=vulkan")
+        self.assertNotIn(["-xerror", "-hwaccel", "vulkan"], calls)
+        self.assertIn("with vulkan: failed: Failed setup for format vulkan", logged.output[0])
+
+    def test_vulkan_codecs_are_read_from_what_ffmpeg_turns_on(self):
+        device = "[Vulkan @ 0x5] Device 0 selected: {} (integrated) (0x64a0)\n"
+        extension = "[Vulkan @ 0x5] Using device extension VK_KHR_{}\n"
+        listed = "[Vulkan @ 0x5]     0: Intel(R) Graphics (LNL) (integrated) (0x64a0)\n"
+        video = "".join(map(extension.format, ("video_decode_queue", "video_decode_h264",
+                                               "video_decode_h265", "video_decode_vp9")))
+        for said, expected in (
+                (device.format("Intel(R) Graphics (LNL)") + video, ({"h264", "hevc"}, True)),
+                (device.format("Intel(R) Graphics (LNL)") + extension.format("push_descriptor"),
+                 (set(), True)),
+                # An Intel GPU listed, and another one taken.
+                (listed + device.format("AMD Radeon") + video, ({"h264", "hevc"}, False)),
+                ("Device creation failed: -1.\n", (set(), False))):
+            with unittest.mock.patch.object(tools, "_capture", return_value=said):
+                self.assertEqual(tools._vulkan_video("ffmpeg"), expected)
+
     def chain_with(self, setting: str, hwaccels: set[str], devices: set[str] = frozenset(),
                    rkmpp: set[str] = frozenset(),
-                   opens: set[str] = frozenset(config.HARDWARE_DECODERS)) -> tuple[str, ...]:
-        chain = make_chain(hwaccels=hwaccels, rkmpp_decoders=set(rkmpp))
+                   opens: set[str] = frozenset(config.HARDWARE_DECODERS),
+                   vulkan: set[str] = frozenset(), intel: bool = True) -> tuple[str, ...]:
+        chain = make_chain(hwaccels=hwaccels, rkmpp_decoders=set(rkmpp),
+                           vulkan_codecs=set(vulkan), vulkan_intel=intel)
         with tempfile.TemporaryDirectory() as tmp:
             dri = Path(tmp) / "dri"
             dri.mkdir()

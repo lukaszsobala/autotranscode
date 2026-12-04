@@ -4,13 +4,8 @@
 #   docker compose run --rm autotranscode doctor
 #   docker compose run --rm autotranscode run /path/to/library
 #
-# For hardware decoding (scene cuts, grain, verify), add the file for your machine:
-#
-#   docker compose -f compose.yaml -f compose.vaapi.yaml ...    Intel or AMD GPU
-#   docker compose -f compose.yaml -f compose.rk3588.yaml ...   RK3588 board (this
-#                                     also lets machine.profile = "auto" see it)
-#
-# See "Docker" in the README.
+# Nothing in this file needs editing: the folders and the hardware are chosen in
+# .env. See "Docker" in the README.
 
 services:
   autotranscode:
@@ -25,9 +20,33 @@ services:
     environment:
       # Log times in local time rather than the container's UTC.
       TZ: ${TZ:-UTC}
+    # A path that does not exist is an error. Docker would otherwise make a
+    # folder there, owned by root, and autotranscode could not write to it.
     volumes:
-      - ${CONFIG_DIR:?set CONFIG_DIR in .env}:/config
-      - ${DATA_DIR:?set DATA_DIR in .env}:/data
-      # The library at the same path as on the host, so paths in the config, the
-      # logs and the reports mean the same thing inside and out.
-      - ${LIBRARY:?set LIBRARY in .env}:${LIBRARY}
+      # In the example every value is a default.
+      - type: bind
+        source: ${CONFIG_FILE:-./config.example.toml}
+        target: /config/autotranscode.toml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${DATA_DIR:?set DATA_DIR in .env}
+        target: /data
+        bind: {create_host_path: false}
+      # The library at the same path as on the host, so paths on the command line,
+      # in the logs and in the reports mean the same thing inside and out.
+      - type: bind
+        source: ${LIBRARY:?set LIBRARY in .env}
+        target: ${LIBRARY}
+        bind: {create_host_path: false}
+      # Used only where autotranscode.toml names them: output.directory = "/transcodes"
+      # and staging.directory = "/staging". Left empty in .env, they are the library
+      # and DATA_DIR again.
+      - type: bind
+        source: ${OUTPUT_DIR:-${LIBRARY}}
+        target: /transcodes
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STAGING_DIR:-${DATA_DIR}}
+        target: /staging
+        bind: {create_host_path: false}

@@ -45,10 +45,11 @@ CHUNK_METHODS = {"auto", "hybrid", "lsmash", "ffms2", "bestsource", "select", "s
 
 # Hardware decoders for the passes autotranscode runs itself (scene cuts, the
 # grain estimate and calibration, verify), in the order they are tried: Rockchip's
-# video engine, NVIDIA's NVDEC, Intel's Quick Sync, VA-API (AMD, and Intel again:
-# it copies frames back more slowly than QSV does), Apple's VideoToolbox. Av1an
-# and the encoder decode in software whatever this says.
-HARDWARE_DECODERS = ("rkmpp", "cuda", "qsv", "vaapi", "videotoolbox")
+# video engine, NVIDIA's NVDEC, Vulkan video (Intel, where ANV_DEBUG=video-decode
+# turns it on: it copies frames back fastest), Intel's Quick Sync, VA-API (AMD, and
+# Intel again: it copies frames back more slowly than QSV does), Apple's
+# VideoToolbox. Av1an and the encoder decode in software whatever this says.
+HARDWARE_DECODERS = ("rkmpp", "cuda", "vulkan", "qsv", "vaapi", "videotoolbox")
 
 
 @dataclass(slots=True)
@@ -77,7 +78,8 @@ class Machine:
     nice: int = 10
     # "auto" tries each of HARDWARE_DECODERS the machine has, and uses one for a
     # film only once it gave software's frames exactly on a stretch of it; "off"
-    # decodes in software; or one of HARDWARE_DECODERS, tried alone.
+    # decodes in software; or one of HARDWARE_DECODERS, tried alone. "auto" tries
+    # Vulkan only on Intel GPUs, the only ones it was measured on.
     hardware_decode: str = "auto"
 
 
@@ -354,7 +356,7 @@ class Library:
         default_factory=lambda: [".mkv", ".mp4", ".m4v", ".avi", ".ts", ".mov", ".webm", ".wmv"]
     )
     skip_codecs: list[str] = field(default_factory=lambda: ["av1"])
-    min_duration_sec: float = 60.0
+    min_duration_sec: float = 0.0
     # Bits per pixel per second: bitrate / (width * height * fps). A source already
     # below this is close to what AV1 would spend anyway, so an encode would cost
     # hours to save little -- and `min_saving_percent` only notices that afterwards.

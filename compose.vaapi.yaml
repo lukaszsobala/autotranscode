@@ -1,15 +1,19 @@
-# Additions for an Intel or AMD GPU, on top of compose.yaml:
+# Additions for an Intel or AMD GPU, on top of compose.yaml. In .env:
 #
-#   docker compose -f compose.yaml -f compose.vaapi.yaml run --rm autotranscode doctor
+#   COMPOSE_FILE=compose.yaml:compose.vaapi.yaml
 #
-# `doctor` should then list vaapi under "hw decode", with qsv before it on Intel.
+# `doctor` should then list vaapi under "hw decode", with qsv before it on Intel,
+# and vulkan before that with ANV_DEBUG=video-decode in .env.
 # They are used for the passes autotranscode runs itself (scene cuts, grain,
-# verify), film by film where one gives software's frames exactly; the encode
+# verify), video by video where one gives software's frames exactly; the encode
 # stays on the CPU. Without this file everything decodes in software, which is
 # correct, only slower.
 
 services:
   autotranscode:
+    environment:
+      # Vulkan video decoding on Intel; see TECHNICAL.md.
+      ANV_DEBUG: ${ANV_DEBUG:-}
     devices:
       - /dev/dri
     # The render node's group; the number is the host's (`getent group render`),

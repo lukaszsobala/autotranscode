@@ -224,7 +224,7 @@ def queued_note(cfg: Config) -> str:
     if (entry := queued(cfg)) is None:
         return ""
     return (f"an update to autotranscode {entry.get('version', '?')} is queued; it installs "
-            "once the films already started are finished")
+            "once the videos already started are finished")
 
 
 # ---- installing ---------------------------------------------------------------------
@@ -277,7 +277,7 @@ def install_queued(cfg: Config, chain: Toolchain,
         log.error("an update is queued, but this is not a git checkout; ignoring it")
         restart(execute)
         return
-    log.info("installing the queued update to autotranscode %s before the next film",
+    log.info("installing the queued update to autotranscode %s before the next video",
              entry.get("version", "?"))
     if not install(root, chain, build_log=cfg.work_dir / BUILD_LOG):
         log.error("starting again regardless; with tools other than the tested ones the "
@@ -382,7 +382,7 @@ def main(
               + (f"; {started[0].name} resumes after that." if started else "."))
         when = ""
     elif run is not None:
-        when = f"after the run (pid {run.pid}) finishes {run.film or 'its film'}"
+        when = f"after the run (pid {run.pid}) finishes {run.film or 'its video'}"
     elif started:
         names = ", ".join(path.name for path in started[:3])
         more = f" and {len(started) - 3} more" if len(started) > 3 else ""

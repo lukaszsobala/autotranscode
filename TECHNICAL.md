@@ -1,14 +1,14 @@
 # How autotranscode works, and why
 
-The [README](README.md) covers installing and using autotranscode. This file
-explains the design: why the pipeline has this shape, and how its settings were
-arrived at. Read it before you change anything.
+The [README](README.md) covers installing and using autotranscode. This file has the
+details it leaves out, and explains the design: why the pipeline has this shape, and
+how its settings were arrived at. Read it before you change anything.
 
 ## Why film grain gets special treatment
 
 Grain is close to random, so it is close to incompressible. At any bitrate worth
 having, SVT-AV1 simply discards it: on a grainy 4K film, CRF 32, 27 and 22 all left
-the same none of the source's grain, at 1x, 1.4x and 1.9x the bits. What goes with
+none of the source's grain, at 1x, 1.4x and 1.9x the bits. What goes with
 it matters more than the grain itself. Grain was dithering the smooth gradients —
 fog, skies, dark walls — and without it they collapse into flat blocks one 10-bit
 code value apart. No CRF fixed that, and putting grain back only half did: the
@@ -33,20 +33,20 @@ source's, and that took four attempts to get right:
    samples are encoded with `--film-grain`, ffmpeg's decoder reads back every
    frame's parameters, the most typical frame's become the table (its medoid:
    one atypical frame drew faint stripes), and grav1synth writes it into the
-   finished stream. Minutes per film, whatever its length. Its grain had the
+   finished stream. Minutes per video, whatever its length. Its grain had the
    wrong texture. Still available as `grain.estimator = "svt"`, and the fallback
    when a source's frames cannot be matched to the encode's.
-4. **SvtFgEssential over the whole film**, from
+4. **SvtFgEssential over the whole video**, from
    [SVT-AV1-Essential](https://github.com/nekotrix/SVT-AV1-Essential) 4.3.1, one
    table entry per frame, calibrated scene by scene. The default. See
-   [The whole-film estimate](#the-whole-film-estimate).
+   [The whole-video estimate](#the-whole-video-estimate).
 
 The table is then **calibrated**: the grain in the result is measured against the
 source's, plane by plane, and the table rescaled to match — in seconds, since only
 the stream headers are rewritten. SVT's colour grain came out twice as strong as the
 source's and showed as speckle until this step existed.
 
-The picture is denoised before encoding when the grain probe scores the film below
+The picture is denoised before encoding when the grain probe scores the video below
 `grain.threshold_db` (44 dB), at a strength picked from that score. Denoising first
 saves the bits the encoder would spend on grain, and costs detail the encoder would
 have kept: how much of each depends on the source. Measured on excerpts, each encoded
@@ -108,7 +108,7 @@ Two constraints shaped the implementation:
    `ffmpeg -svtav1-params`. Anything built on `ffmpeg -c:v libsvtav1` cannot load a
    grain table at all.
 
-### The whole-film estimate
+### The whole-video estimate
 
 With the default estimator, `grain.estimator = "svtfg"`, grain is made after the
 encode, on the finished AV1 stream, in five steps (`pipeline.film_grain`). Steps
@@ -118,17 +118,17 @@ texture redraws the grain and measures its strength differently (see
 
 1. **Scene starts.** Av1an's scene list from the encode. SvtFgEssential starts
    its analysis afresh at each scene start, and calibration goes scene by
-   scene. (`regrain` reads the list kept inside the film, or finds it again; see
+   scene. (`regrain` reads the list kept inside the encode, or finds it again; see
    [Regrain](#regrain).)
 2. **Estimate** (`essential.frames_table`). The source's frame times are listed
-   (ffprobe, packet times), and the film is cut at scene starts into parts of
+   (ffprobe, packet times), and the video is cut at scene starts into parts of
    whole scenes. For each part, ffmpeg decodes the source from a seek 3 s before
    the part's first frame, keeps the timestamps (`-copyts`), selects from that
    frame's own time on, and pipes Y4M (8-bit 4:2:0 as it is, anything else as
    10-bit 4:2:0) into
    `SvtFgEssential --strength -1 --seed -1 --keyint 0 --keyframes @cuts`, which
    writes a table entry for every frame. Several parts run at once; their
-   entries, in frame order, are the film's table (`grain_frames.tbl`). The
+   entries, in frame order, are the video's table (`grain_frames.tbl`). The
    source is decoded on a hardware decoder where that gives software's frames
    exactly (see [Hardware](#hardware-the-encode-in-software-decoding-where-it-is-exact)).
 3. **First write** (`grain.retime`, `grain.apply_table`). The table is retimed by
@@ -145,23 +145,23 @@ texture redraws the grain and measures its strength differently (see
    bits. Per plane, the factor that makes the result match the source is
    √((source − without) / (with − without)) (`grain.strength_factor`): the
    encode keeps some fine texture of its own, and the synthesised grain adds to
-   it. The film's factors decide whether to keep grain at all (in `"auto"`, none
+   it. The video's factors decide whether to keep grain at all (in `"auto"`, none
    only when luma's is 0: the encode kept all the source's fine texture) and are
    otherwise applied as measured, however small; each
-   scene's factors are its own, pulled towards the film's the fewer frames they
+   scene's factors are its own, pulled towards the video's the fewer frames they
    rest on. There is no ceiling: a cap at x2 shipped grain weaker than measured
    without a word (a 4K disc stream denoised before the encode needed more).
-   Instead a film factor outside x0.5-x2 is logged as a warning, since it says
+   Instead a video factor outside x0.5-x2 is logged as a warning, since it says
    the estimate was off by more than strength, and so are frames whose scaling
    would pass 255, the most AV1 can store.
 5. **Final write.** Every frame's entry is scaled by its scene's factors,
    retimed, and written into the encode again (`grain.tbl`): the stream that is
-   muxed. The scene list, what made the grain and the factors go into the film
+   muxed. The scene list, what made the grain and the factors go into the file
    as an attachment.
 
 Nothing is re-encoded at any step: AV1 grain is parameters in the frame headers.
 If the source's frames cannot be matched to the encode's one for one (a
-different count), the film falls back to the `"svt"` estimate from samples,
+different count), the video falls back to the `"svt"` estimate from samples,
 calibrated as one.
 
 **Why SvtFgEssential.** SVT-AV1's estimate on samples gave grain of the wrong
@@ -251,14 +251,14 @@ with the same parameters becomes one segment, from its first frame's timestamp
 to one before the next run's. That also covers a variable frame rate and a
 video track that starts after its audio. Runs are about ten frames long (the
 parameters change every 11 frames), which keeps grav1synth's search, linear
-for every frame, from growing with the square of the film's length. A run keeps
+for every frame, from growing with the square of the video's length. A run keeps
 its first frame's seed; grav1synth moves the seed on at every frame anyway. On
 Film A the per-frame table was 63 MB; retimed, 14,348 segments in 6 MB. Lag-1
 texture chooses every frame's seed, so its table keeps a segment per frame
 (`retime(..., exact_seeds=True)`), and the patched grav1synth reads it without
 searching from the start each time (see [Why grav1synth is patched](#why-grav1synth-is-patched)).
 
-**Calibration's windows.** One factor per film left scenes far apart: in the ten
+**Calibration's windows.** One factor per video left scenes far apart: in the ten
 windows above, SvtFgEssential's luma wanted anything from x0.59 to x1.5, hence a
 factor per scene. Measuring every frame would cost more than the estimate
 itself (the 3x3 median on 10-bit is about 0.4 core-seconds a 1080p frame, and
@@ -267,16 +267,18 @@ just after keyframes of the encode, which Av1an puts at every chunk start, so a
 seek into the encode decodes nothing extra; the keyframe itself is left out,
 since an intra frame keeps more texture than its neighbours.
 `grain.calibration_frames` is 4,000 at 1080p, fewer in proportion above. A
-scene's factor is pulled towards the film's, in the log domain, by as many
-frames' worth as two windows; a scene without a window takes the film's.
+scene's factor is pulled towards the video's, in the log domain, by as many
+frames' worth as two windows; a scene without a window takes the video's.
 
 A short excerpt can have too few keyframes to fill that: Apollo 11's 87 seconds
 had 9, so it was calibrated on 36 frames, and its grain came out 38% strong over
 the whole excerpt (JFK's, on 28 frames, 17% weak). When the keyframes cannot fill
 the budget, each keyframe's window runs to the next keyframe instead, measuring
-every k-th frame with k set to fill it, so each stretch is decoded once. A film
-has thousands of keyframes against a budget of about a thousand windows, and
-keeps the short ones.
+every k-th frame with k set to fill it, so each stretch is decoded once. A video
+whose keyframes fill the budget, about a thousand of them at 1080p and fewer
+above, keeps the short windows. One with fewer is measured the long way too, which
+decodes most of it and takes about four times as long at 1080p (see "Vulkan on
+Intel" under [Hardware](#hardware-the-encode-in-software-decoding-where-it-is-exact)).
 
 ### Grain texture
 
@@ -402,9 +404,10 @@ and encode without grain) gives the texture and the strength wanted; the table
 is then made lag 1 and written; the second pass (without and with grain) gives
 the strength added. A factor above what AV1's 8-bit scaling points can hold
 lowers `scaling_shift` instead, each step doubling what a point means. The
-measured and drawn correlations go into the film's notes with the factors.
+measured and drawn correlations go into the file's notes with the factors.
 
-Over the README's four public-domain excerpts, measured on every 48th frame of
+Over the four public-domain excerpts in
+[docs/grain-examples.md](docs/grain-examples.md), measured on every 48th frame of
 the finished files, the grain put back in flat areas was 102% (Night of the
 Living Dead), 94% (Apollo 11), 97% (JFK) and 105% (Charade) of the grain lost.
 Calibration scales the estimate's brightness curve but never reshapes it, and on
@@ -414,7 +417,7 @@ flat to measure.
 
 **What it guards against.**
 
-- *Grain or none.* A film gets no grain, in `"auto"`, only when its encode lost
+- *Grain or none.* A video gets no grain, in `"auto"`, only when its encode lost
   none in flat areas. A chroma plane gets none when it lost less than 0.5 (rms,
   10-bit), as a black-and-white film's does (0.01-0.04): at `scaling_shift` 11
   AV1 draws nothing below a scaling of 3 and 0.1-0.3 at 3-4, so grain that weak
@@ -436,7 +439,7 @@ flat to measure.
   the grain-free encode's spread in it is in the frame's flattest quarter and at
   most 24 (10-bit rms; the quarter cut at 11.5 and 13 on the two films, the median
   block about 16), so a frame of foliage measures nothing. A scene with fewer than
-  16 flat blocks takes the film's measure; a film with none takes the estimate's
+  16 flat blocks takes the video's measure; a video with none takes the estimate's
   own texture (`apply_estimate`).
 - *Offsets taken for grain.* An encode shifts a flat block's brightness a little,
   or bends a gradient across it, and the difference from the source then holds
@@ -466,7 +469,7 @@ calibration on the 3x3 median, as before.
 ### Regrain
 
 Grain is parameters in the frame headers, so `autotranscode regrain` gives a
-finished film the current grain without encoding it again: the video track is
+finished encode the current grain without encoding it again: the video track is
 taken out, the table estimated and calibrated as above, written in with
 grav1synth, and the file remuxed with every other track in its place and the
 timestamps as they were. Applying a table over an earlier one gave, frame for
@@ -475,35 +478,35 @@ must have the same tracks, the same video packets and the same length before it
 replaces the old one.
 
 **Staging.** Unstaged, a regrain reads the source in full three times (frame
-times, cuts, estimate) and seeks into it for calibration, reads the film twice
+times, cuts, estimate) and seeks into it for calibration, reads the encode twice
 (the track taken out, the remux), writes the new file, and reads both again for
 the check: tens of gigabytes for a 1080p film, much of it seeking between
 several places at once. With `[staging]` on, it copies the source (`run`'s copy,
-reused), takes the film apart in one read (one ffmpeg, two outputs: the film
-track, and every other track with the chapters and tags), puts the new film
+reused), takes the encode apart in one read (one ffmpeg, two outputs: the video
+track, and every other track with the chapters and tags), puts the new file
 together from the parts, and writes the checked file back beside the old one
 before renaming it over: one read of each and one write. The source's copy goes
 once the final grain is written; the track taken out stays to the end, since the
-remux takes the film track's tags from it and the check counts its packets. So
+remux takes the video track's tags from it and the check counts its packets. So
 the peak is the source, both video tracks and the rest: 26 GB for Film A.
 
-**Putting the film back together.** Every track's dispositions are set by hand:
+**Putting the file back together.** Every track's dispositions are set by hand:
 writing the other tracks on their own, ffmpeg marks the first of several
 subtitle tracks default when none is (setting any one disposition turns that off
 for the whole file). The check compares dispositions, each audio and video
-track's start time and the chapters too. Five films taken apart and put together
+track's start time and the chapters too. Five files taken apart and put together
 again (Film I's 42 tracks and 38 chapters, fonts, PGS subtitles, audio
 starting 54 ms before the video) came out with every track's packets, every
 attachment, tag and disposition as they were.
 
-**Scene cuts.** Every film keeps its cuts inside it, as a Matroska attachment of
+**Scene cuts.** Every encode keeps its cuts inside it, as a Matroska attachment of
 a few kilobytes (`autotranscode-scenes.json`, written in place by mkvpropedit
 after the mux), which `regrain` reads if it fits the video's frame count. Without
 it, Av1an's list has gone with the work directory, so regrain finds the cuts
 itself (`cuts.py`) and attaches them. Av1an's detector is the av-scenechange
 crate (0.24.1 in Av1an 0.6.0's lock file); the crate's own command-line tool,
 given Av1an's options (`--min-scenecut 24 --speed 0`), reads Y4M, so it can be fed
-by a hardware decoder, five minutes of film a part, a part per core. Its cuts
+by a hardware decoder, five minutes of video a part, a part per core. Its cuts
 were Av1an's frame for frame in all six parts of Film A tried (120
 cuts). At 4K Av1an detects on frames shrunk to `encode.sc_downscale_height`
 (1080) by VapourSynth's Bicubic, whose defaults are b = c = 1/3; ffmpeg's `scale`
@@ -512,29 +515,29 @@ with `flags=bicubic:param0=1/3:param1=1/3` stands in for it. On Film G (2160p
 Without av-scenechange, regrain falls back to Av1an's detection.
 
 **What made the grain.** The attachment also names the method: `svtfg` and the
-Essential commit (`pipeline.grain_method`). `regrain` leaves a film whose grain
+Essential commit (`pipeline.grain_method`). `regrain` leaves an encode whose grain
 the current method made, read from the attachment alone at the head of the file,
 so a library-wide regrain of several days, stopped, starts again where it was,
-and films `run` encoded since are left alone; a new Essential pin makes every
-film due again. It is kept in the film rather than in the ledger, whose older
+and files `run` encoded since are left alone; a new Essential pin makes every
+encode due again. It is kept in the file rather than in the ledger, whose older
 versions dropped an entry with a field they did not know (and so, saving, lost
 it); the ledger now leaves such fields out instead.
 
-**How the film was made.** The same attachment keeps notes nothing decides by
+**How the encode was made.** The same attachment keeps notes that decide nothing
 (`pipeline.film_notes`): the autotranscode version and date, SVT-AV1's version,
 its full parameters, the pixel format and any filters; the source's name, size,
 codec, frame size and rate, bitrate and transfer; and calibration's factors as
 measured, as applied, scene by scene, with the frames that hit 255. A few hundred
-bytes and some per measured scene. Without them, nothing told later which films
+bytes and some per measured scene. Without them, nothing told later which encodes
 a setting touched or how often a limit bit: the grain in the stream is the
 estimate times the factor, and the estimate is not kept. `regrain` keeps the
 encode and source notes, replaces the calibration and adds the day it ran.
-Read them with `mkvextract film.mkv attachments 1:notes.json`, after
-`mkvmerge -i film.mkv` gives the attachment's ID.
+Read them with `mkvextract video.av1.mkv attachments 1:notes.json`, after
+`mkvmerge -i video.av1.mkv` gives the attachment's ID.
 
 A stopped regrain keeps what it has done: the cuts as soon as they are found
 (`regrain-scenes.json` in the work directory), the track taken out with a note of
-the film it came from (size, time, track), the estimate's finished parts, and
+the file it came from (size, time, track), the estimate's finished parts, and
 the staged source.
 
 ### Speed on the RK3588
@@ -581,7 +584,7 @@ av-scenechange and the other changes above, 1h01m: 12 minutes to find the cuts
 (212 frames/s; the same 341 scenes, every one on a keyframe of the original
 encode), 26 for the estimate (99 frames/s), 16 for calibration, and three
 minutes to remux, attach the cuts and check. Its factors came out as before (luma
-x1.19). A film that carries its cuts skips the detection: about 49 minutes.
+x1.19). An encode that carries its cuts skips the detection: about 49 minutes.
 
 **Calibration's threads.** Each window is one ffmpeg that lives about a second:
 the source decoded on the video engine from 3 s before, the encode twice with
@@ -641,7 +644,7 @@ source.mkv
    │                                     source, rescale each scene, rewrite
    │
    └── ffmpeg mux ...................... + audio, subtitles, chapters, metadata
-          ├── mkvpropedit .............. the scene cuts, kept in the film
+          ├── mkvpropedit .............. the scene cuts, kept in the file
           └── output.av1.mkv
 ```
 
@@ -651,7 +654,7 @@ The mux comes last, so a track it cannot take -- MP4's mov_text text, or 5.1(sid
 audio on a mainline ffmpeg -- used to fail the file after the whole encode. Before
 anything else, the mux command runs on the first 5 seconds of the source, with a
 small black FFV1 clip in place of the encode: the video is copied whatever it is,
-so what is on trial is the source's audio, subtitles, fonts and chapters.
+so what is tested is the source's audio, subtitles, fonts and chapters.
 With the mov_text conversion switched off, a test MP4 failed it in 0.14 s with
 ffmpeg's own message. All 397 files `run` would pick up in a test library passed:
 median 0.65 s, slowest 6.1 s.
@@ -718,7 +721,7 @@ at another:
   blocks in a dark scene at CRF 32, and neither more bits nor variance boost fixed
   it. Bias 100 at CRF 37 did, for 1.32x the size of CRF 32 without the bias. Bias
   25 or 50, at the lower CRFs needed to match it in that scene, cost more. The
-  bias works on whole frames, so a dim film pays for it on most of them.
+  bias works on whole frames, so a dim video pays for it on most of them.
 
   Those judgements were made without grain synthesis. With synthesised grain
   drawn over the encode, CRF 29, the two darkest 30-second stretches of eleven
@@ -804,6 +807,26 @@ Both PSNRs are measured with synthesised film grain switched off in the decoder,
 so they score the encode underneath; random synthetic grain never matches the
 source pixel for pixel and would otherwise penalise the very fix for lost grain.
 
+### Checking quality
+
+`verify` reports low-pass PSNR, which leaves the grain out (watch its 5th
+percentile), how much of the source's grain the encode has (an encode with none still reads around 40%, so read it as
+"floor = none, ~100% = like the source"), and snapshots of the worst frames of
+both files.
+
+```bash
+autotranscode verify SOURCE ENCODED --snapshots ./snaps
+autotranscode sample /media/videos -n 3 --minutes 4 --out ./samples
+```
+
+`sample` draws `n` files per resolution band, skips openings and end credits,
+encodes a few minutes of each with the live config, and writes a `report.md`
+with bitrates, savings, scores and snapshots side by side. Run again with the same
+`--out`, it finishes the same draw; without `--out`, every run draws anew.
+
+`estimate`'s ranking is good for ordering a library; its numbers are rough.
+Files it predicts will miss the minimum saving are skipped without encoding.
+
 ## Hardware: the encode in software, decoding where it is exact
 
 **The encoder is SVT-AV1, on the CPU.** The RK3588 this was built on has no AV1
@@ -822,40 +845,46 @@ decode the source several times over. Each compares the source with its encode
 pixel by pixel, or finds a stretch of it by its frames' timestamps, so a decoder
 only close to software's frames would be wrong where it matters.
 `machine.hardware_decode = "auto"` tries, in order, Rockchip's decoders
-(`h264_rkmpp`, `hevc_rkmpp`), NVIDIA's (`-hwaccel cuda`), Intel's
-Quick Sync (`h264_qsv` and the rest), VA-API (AMD, and Intel after QSV) and
-VideoToolbox (macOS), each only if the build has it and its device opens. H.264,
+(`h264_rkmpp`, `hevc_rkmpp`), NVIDIA's (`-hwaccel cuda`), Vulkan video (Intel,
+where the driver offers it: "Vulkan on Intel", below), Intel's Quick Sync
+(`h264_qsv` and the rest), VA-API (AMD, and Intel after QSV) and VideoToolbox
+(macOS), each only if the build has it and its device opens. Vulkan's device opens
+without video decoding too, so for Vulkan the driver has to offer the codec. H.264,
 HEVC and AV1 are tried: their standards define the decoded picture exactly,
 where MPEG-2 and VC-1 allow decoders to differ. AV1 is decoded two ways, with
 its film grain and without it (the XPSNR and low-pass passes, and calibration's
 grainless stream); only the second goes to a hardware decoder, and the grain is
 always drawn by dav1d ("AV1 on the video engine", below).
 
-**The check.** 48 frames from the start of the film and from a seek at 30% and
+**The check.** 48 frames from the start of the video and from a seek at 30% and
 at 70% of it, decoded by the decoder and by software and compared frame by
 frame (framemd5, in the source's own pixel format, with the file's own
 timestamps). The start is decoded without a seek, as XPSNR, low-pass PSNR and
-grain retention decode it: they pair frames by their place in the film, so a
+grain retention decode it: they pair frames by their place in the video, so a
 decoder giving one frame too many or too few there would put every pair out of
 step without failing. The first decoder
-that matches is used for that film; one that differs, or fails, is logged and
-the next tried, and with none left the film is decoded in software. Every
+that matches is used for that video; one that differs, or fails, is logged and
+the next tried, and with none left the video is decoded in software. Every
 hardware decode that seeks keeps the file's timestamps (`-copyts`), as the check
 does: counted from the seek instead, `hevc_qsv` and `h264_qsv` gave one frame
 too many at the start, which put the grain probe's windows a frame off
 software's. ffmpeg's own H.264 decoder goes to software by itself where
 `-hwaccel` cannot take a file (10-bit H.264 on Intel VA-API), so such a file
 passes the check and the log names a decoder it is not using; the frames are
-software's.
+software's. Vulkan, which has QSV after it, has to show first that a frame of the
+video comes out on its device (`verify._decode_on_vulkan`).
 
 **A decode that fails later runs again in software.** The check covers three
 stretches, and a decoder can still fail past them: a seek it cannot take, a
 frame it cannot decode, no memory left, a device lost. Left to itself ffmpeg
 drops a frame that fails to decode, goes on and exits 0, and a part that takes
 a set number of frames then takes a later one in its place. So hardware decodes
-run with `-xerror`, which makes any such error fail the command. When a pass, a
-part or a calibration window fails while it decodes on hardware, it is run
-again in software, still with `-xerror`, which tells whose failure it was:
+run with `-xerror`, which makes any such error fail the command, if the decoder
+reports it. Rockchip's mostly do not when they run out of addresses, which takes
+more 4K streams at once than autotranscode decodes by itself ("AV1 on the video
+engine", below). When a pass, a part or a calibration window fails while it
+decodes on hardware, it is run again in software, still with `-xerror`, which
+tells whose failure it was:
 
 - The retry succeeds: the decoder was to blame. The retry's result is used, and
   the file goes on to the next decoder that passes the check, or to software
@@ -875,7 +904,7 @@ Parts running at once fail alike, and the log says so once.
 A stop (Ctrl-C) during the retry blames nothing. A decode that hangs is caught
 only in calibration, where each window has a time limit.
 
-**Times in the parts' Y4M.** Scene detection and the grain estimate decode a film
+**Times in the parts' Y4M.** Scene detection and the grain estimate decode a video
 in parts, found by the file's own timestamps (`-copyts`), and ffmpeg rounds a Y4M
 output's times to whole frames. One film's video starts at 21 ms, after its audio,
 which is half a frame at 23.976 fps (20.85 ms). Every frame then fell on the edge
@@ -892,10 +921,12 @@ order, which `-xerror` is there to stop at (see Rockchip's below).
 "video_get_buffer: image parameters invalid" when the decode starts at a
 non-IDR keyframe with no IDR frame since the start of the stream, which Blu-ray
 H.264 often has. From the start of the file it decodes those frames exactly. A
-film that is all open GOPs fails the check, and goes to VA-API, which seeks
-there correctly. One whose IDR frames happen to fall where the check seeks
+video that is all open GOPs fails the check, and goes to VA-API, which seeks
+there correctly. Vulkan does too, and where it is on it comes before QSV: from 21
+starting points in an open-GOP H.264 clip, Vulkan and VA-API were exact at every
+one and QSV failed at 19. One whose IDR frames happen to fall where the check seeks
 passes it, and moves to VA-API at the first part that fails. HEVC open GOPs
-(CRA frames) decoded exactly on QSV and VA-API from every seek tried.
+(CRA frames) decoded exactly on QSV, VA-API and Vulkan from every seek tried.
 
 On an RK3588 the Rockchip decoders were checked more thoroughly before this
 existed: `h264_rkmpp` matched software on every frame of two films, and
@@ -903,7 +934,7 @@ existed: `h264_rkmpp` matched software on every frame of two films, and
 Dolby Vision; 96 frames at five points of each, every one from a seek). There a
 decode feeding Y4M runs at about 240 frames/s at 1080p and 65-78 at 4K, against
 115 for one software thread at 1080p. NVDEC, VideoToolbox and VA-API on AMD go
-through the same per-film check; they have not been measured here. The Rockchip
+through the same per-video check; they have not been measured here. The Rockchip
 figures predate the check comparing the file's own timestamps.
 
 **Rockchip's H.264 output order.** MPP's H.264 decoder (jellyfin-ffmpeg 8.1.3,
@@ -916,16 +947,16 @@ is decoded: frames 0, 2, 1, then the right order from there, `poc_interval`
 being 1. ffmpeg's muxer then sees timestamps going back, and under -xerror the
 decode fails with "Non-monotonic DTS; previous: 2, current: 1"; without it,
 ffmpeg exits 0 with the two frames swapped. Some Blu-ray H.264 counts in steps
-of 1 and opens that way. From 30 seeks into such a film none came out of
+of 1 and opens that way. From 30 seeks into such a video none came out of
 order, and the regrain's passes start 3 s before the frames they take, so a
 swap there would fall in what they drop. At the start of the file the per-film
-check fails (`CHECK_AT` starts at 0), so these films decode in software. Before
+check fails (`CHECK_AT` starts at 0), so these videos decode in software. Before
 0.4.0 the check began at 30%, with no -xerror, so a swap at the start went
 unseen; on a film opening with identical black frames it changes nothing.
 HEVC is not affected: MPP's H.265 decoder bumps by `num_reorder_pics` and hands
 out early only the frame whose count is the next one.
 
-**On Intel, QSV comes first** because it copies frames back faster than VA-API,
+**On Intel, QSV comes before VA-API** because it copies frames back faster than VA-API,
 and a hardware decode there is not necessarily faster than software's. On a Core
 Ultra 7 258V (Lunar Lake, Linux 7.4.0-rc4, `xe` driver, jellyfin-ffmpeg 8.1.3)
 the video engine decodes 4K 10-bit HEVC or AV1 at about 420 frames/s while the
@@ -944,17 +975,75 @@ and 192. What that costs depends on the pass. Seconds taken by each:
 | grain retention, 1080p AV1 | 39 | 40 | 41 | 40 |
 
 (Scene detection in 15-second parts, so that eight ran at once; times without
-the per-film check, which takes about 9 s at 4K for each file and way of decoding
+the per-video check, which takes about 9 s at 4K for each file and way of decoding
 it, 1.6 s at 1080p; these runs checked two stretches, 6 s at 4K.) All
 gave the same results, but for sums that differ in their last digit with the
 order calibration's windows finish in. QSV's frames matched software's in the
-per-film check on the two films, the AV1 encode of one and the eight grainy AV1
+per-video check on the two films, the AV1 encode of one and the eight grainy AV1
 clips below; the frames it fed SvtFgEssential and av-scenechange were the same
 byte for byte from the start, middle and end of an 8-bit H.264 film, a 10-bit
 HEVC one and interlaced clips of both field orders through bwdif. Only the Y4M
 header of 8-bit video names its chroma siting otherwise, as VA-API's
 does, and SvtFgEssential's table came out the same. QSV does not decode 10-bit
 H.264, which goes on to VA-API and so to software.
+
+**Vulkan on Intel** comes before QSV where the driver offers it, since it copies
+frames back faster still. Mesa's Intel driver (ANV) offers video decoding only
+with `ANV_DEBUG=video-decode` in the environment, which autotranscode leaves to the
+user (see [Turning on Vulkan on Intel](#turning-on-vulkan-on-intel)). That the Vulkan
+device opens says nothing: without the variable it opens too, and ffmpeg then decodes H.264 and
+HEVC in software without failing, which would pass the comparison with software
+and keep QSV from being tried. So the codecs are read from the device extensions
+ffmpeg turns on (`tools._vulkan_video`), one by one. The extensions are the
+driver's and say nothing of which Vulkan decoders ffmpeg was built with, and 10-bit
+H.264 has the same one as 8-bit. So a frame of each video is first asked
+for on the device, which fails where ffmpeg would fall back. `auto` uses Vulkan on
+Intel GPUs only, the only ones it was run on.
+
+On a Core Ultra 7 258V (Linux 7.4.0-rc5, jellyfin-ffmpeg 8.1.3) every frame of four
+3-minute samples (1080p H.264, 4K 10-bit HEVC, and an AV1 encode of each without
+its grain) matched software's, with Mesa 26.0.8 and 26.2.4, and so did 40 decodes
+of each run eight at once. Interlaced H.264 was exact as well. Frames/s copied to
+system memory, eight decodes at once (one decode alone in brackets):
+
+| | software | VA-API | QSV | Vulkan |
+|---|---|---|---|---|
+| 1080p H.264 | 528 (578) | 829 (382) | 790 (442) | 946-976 (967-977) |
+| 4K 10-bit HEVC | 126 (105) | 145 (44) | 173 (99) | 235-247 (186-205) |
+| 1080p 10-bit AV1 | 474 (186) | 513 (96) | 675 (181) | 944-983 (206-215) |
+| 4K 10-bit AV1 | 234 (208) | 151 (31) | 177 (67) | 269-278 (89-110) |
+
+The passes were timed on those samples cut into as many parts or windows as keep
+every core busy, as a whole video does, two or three rounds of each. Scaled up to
+two hours of video, in minutes:
+
+| pass | software | QSV | Vulkan |
+|---|---|---|---|
+| scene detection, 1080p H.264 | 5.5 | 3.5 | 3.4 |
+| grain estimate, 1080p H.264 | 10.2 | 8.3 | 7.5 |
+| calibration, 1080p H.264 | 6.6 | 4.8 | 4.2 |
+| calibration, 1080p H.264, windows up to the next keyframe | 25.2 | 16.9 | 14.5 |
+| scene detection, 4K HEVC | 26.0 | 16.1 | 11.5 |
+| grain estimate, 4K HEVC | 53.2 | 44.7 | 40.9 |
+| calibration, 4K HEVC | 5.1 | 4.0 | 2.8 |
+
+Every decoder gave the same results, and Vulkan was faster than QSV in every
+round. `run` does the estimate and calibration (Av1an finds the cuts): 16.8, 13.1
+and 11.6 minutes at 1080p, 58.4, 48.7 and 43.7 at 4K. The two samples differ in
+codec as well as in size, so the table does not say which of them makes the
+difference between 1080p and 4K.
+
+XPSNR gains nothing from any of them, and is slower with the source and the
+encode both decoded on hardware: at 1080p 178 frames/s in software, 115 with QSV,
+103 with Vulkan; at 4K 40, 29 and 29. Copying is not what limits it: without the
+filter, Vulkan decodes and copies both files at 294 frames/s at 1080p and 81 at
+4K. The filter is one thread, and with the decoding gone from the CPU it ran at a
+lower clock: 3.3-3.9 GHz with software decoding, 2.6-2.8 with hardware, more of
+it on the slow cores. Pinned to a fast core it ran at 1.7 GHz and 87 frames/s at
+1080p; two busy loops on other cores brought that to 2.6-2.9 GHz and 150. That
+points to the clock this CPU runs at while mostly idle (power profile "balanced"),
+not to the decoder; other machines may do otherwise. The earlier runs above had QSV
+level with software here.
 
 Where AV1 decodes in software, dav1d is allowed eight frames in flight
 (`-max_frame_delay 8`): ffmpeg leaves it at 0, which libdav1d keeps low, and a
@@ -967,11 +1056,39 @@ and on all 120 frames of eight grainy clips from 626x352 to 3838x1600, 8- and
 10-bit, among them widths `av1_rkmpp` breaks. NVDEC, and VA-API on AMD, take
 the same per-file check; neither has been run here.
 
+### Turning on Vulkan on Intel
+
+autotranscode does not set `ANV_DEBUG=video-decode` for you. To set it:
+
+- **For one run:** `ANV_DEBUG=video-decode autotranscode run /media/videos`
+- **For your shell:** add `export ANV_DEBUG=video-decode` to `~/.profile`
+  (or `~/.bashrc`, `~/.zshrc`).
+- **For a desktop session started by systemd:** put the line
+  `ANV_DEBUG=video-decode` in `~/.config/environment.d/anv-video-decode.conf`,
+  then log out and in. Programs started from the desktop get it, video players and
+  browsers too. SSH logins do not: set it for your shell, as above.
+- **For a systemd service:** `Environment=ANV_DEBUG=video-decode` under
+  `[Service]`. A cron job needs the line `ANV_DEBUG=video-decode` in the crontab.
+- **In Docker:** set `ANV_DEBUG=video-decode` in `.env`, and the `COMPOSE_FILE` line
+  for Intel there.
+
+If `ANV_DEBUG` is set to something already, add to it with a comma:
+`ANV_DEBUG=no-sparse,video-decode`.
+
+Check with `autotranscode doctor`: `vulkan` should list `av1, h264, hevc`, or
+those your GPU decodes, and `hw decode` should start with `vulkan`. If `vulkan`
+says `none`, the variable did not reach autotranscode, or the driver cannot
+decode video. To turn it off again, unset the variable.
+
+On other GPUs Vulkan is untested, and used only with
+`machine.hardware_decode = "vulkan"`.
+
 ### AV1 on the video engine
 
 No hardware decoder draws AV1 film grain for autotranscode: wherever the grain
 is applied, dav1d decodes, on every machine. A hardware decoder may still decode
-AV1 with the grain left off, where it can (QSV, VA-API), after the same check.
+AV1 with the grain left off, where it can (Vulkan, QSV, VA-API), after the same
+check.
 `av1_rkmpp` cannot leave the grain off, so it is not used at all.
 
 It passed every check it was given. Decoding one stream at a time, its frames
@@ -987,6 +1104,35 @@ film, denoised before the encode, calibrated at x2 or more and shipped grain at
 it. The per-file check decodes one stretch at a time and cannot see this, so
 the grain is drawn in software, whose decode is the same every time. dav1d at
 `-max_frame_delay 8` is fast enough that nothing waits on it.
+
+It was not the grain that went missing, but whole pictures. The video engine's
+AV1 decoder has 4 GiB of addresses, shared by every stream it decodes, and the
+kernel starts each buffer at a multiple of its size rounded up to a power of
+two. A 3840x2160 10-bit stream holds 20 frame buffers of 16.4 or 20 MiB, so each
+takes 32 MiB of addresses, and 6.4 streams fit. When a buffer does not, the
+kernel logs `dma_buf_map_attachment fd N failed(-12)` and drops the job, but
+tells MPP all went well, and MPP's RK3588 AV1 code hands out whatever the buffer
+held, unmarked. Later frames are predicted from it. A clip of 192 frames, every
+stream compared with dav1d:
+
+| streams at once | frames wrong in each | jobs dropped |
+|---|---|---|
+| 3840x2160, 1 and 6 | 0 | 0 |
+| 3840x2160, 7 | 136-156 | 114 |
+| 3840x2160, 8 | 162-170 | 246 |
+| 3840x1600 (96 frames), 10 | 0 | 0 |
+
+ffmpeg exited with 0 and printed nothing, `-xerror` or not. The last row uses
+more memory than the seven streams that failed, but its buffers fit in 16 MiB,
+so it is the addresses that run out.
+
+`hevc_rkmpp` has the same limit in an address space of its own. A 3840x2160
+10-bit stream takes about 330 MiB of it, so 12 fit: 11 at once were exact, and of
+13, nine lost frames, 82 to 179 of 192. MPP does mark those, and ffmpeg leaves
+them out, again without a word in eight of the nine. On the RK3588's eight cores
+autotranscode decodes at most eight at once, unless `grain.svtfg_jobs` is set
+higher, which leaves room for about four 4K streams of another program, such as
+Jellyfin.
 
 Before that, `av1_rkmpp` was used only with the grain on and only at frame sizes
 it decodes correctly. On jellyfin-ffmpeg 8.1.3-2, compared with dav1d frame by
@@ -1007,8 +1153,9 @@ keyframe has a green band along the top and blocky smears over its lower half;
 24 frames on, the title card at 35 s is solid green, and 42 frames after a
 keyframe the opening logo is a flat purple gradient. Nothing of the picture
 comes back until the next keyframe. The three that match show the
-grain is now applied exactly (see below), so only the frame width keeps AV1 off
-the video engine.
+grain is now applied exactly (see below). What keeps AV1 off the video engine is
+the frame width, the addresses running out with seven 4K streams at once (above),
+and that `av1_rkmpp` cannot leave the grain off.
 
 The cause is in MPP's `hal_av1d_vdpu.c`. The decoder stores each reference frame
 as rows of 4x4 tiles over the width padded to a multiple of 8 pixels, but
@@ -1089,6 +1236,43 @@ profile 5, but needs a Vulkan device the RK3588's Mali GPU does not provide.
 
 ## Toolchain choices
 
+### Installing the tools
+
+`scripts/bootstrap.sh` installs everything, or only the stages named
+(`./scripts/bootstrap.sh ffmpeg svtav1`):
+
+| | Debian / Ubuntu | macOS |
+|---|---|---|
+| jellyfin-ffmpeg 8 | Jellyfin's apt repository, or its portable build | its portable build |
+| SVT-AV1, VapourSynth, L-SMASH-Works | built from source into `~/.local` | SVT-AV1 and L-SMASH-Works built; VapourSynth from Homebrew |
+| Av1an, grav1synth (patched), av-scenechange | `cargo install` | Av1an from Homebrew; the others `cargo install` |
+| SvtFgEssential | built from SVT-AV1-Essential's source | the same |
+| mkvtoolnix, Python 3.11+ | apt | Homebrew |
+| numpy | `pip install -e .`, or a run installs it into the venv | the same |
+
+Every version comes from [autotranscode/toolchain.toml](autotranscode/toolchain.toml):
+one release, one tested toolchain. `run` refuses tools that differ from it
+(`[tools] versions = "warn"` runs anyway), and `autotranscode update` moves both
+forward together. Run again, the script skips whatever is already installed at
+those versions; `--force` installs it anyway. On macOS, Homebrew's ffmpeg puts its
+own SVT-AV1 on `PATH`; set `paths.svtav1encapp` to the pinned build.
+
+On another Linux distribution, use [Docker](README.md#docker). The script can be
+tried there, but may need work by hand: install what `./scripts/bootstrap.sh deps`
+lists, then run it with the other stages named. They use no package manager, and
+ffmpeg is Jellyfin's portable build. On Fedora 44 that gave everything but two tools:
+Av1an was built but could not load VapourSynth ("VSScript API not available"), and
+grav1synth did not compile against Fedora's ffmpeg 8.1.
+
+`python3 -m autotranscode` works from the repository root without installing the
+package. Its one Python dependency is numpy (1.24 or newer), for the default grain
+texture. Without it, a run in a virtual environment installs it. Elsewhere the run
+warns and draws grain with the estimate's texture (`grain.texture = "estimate"`).
+
+Any ffmpeg 7.1 or newer can do the encodes. jellyfin-ffmpeg adds `tonemapx`
+(Dolby Vision profile 5 to SDR) and Rockchip's hardware decoders. Tools that
+are not on `PATH` go in `[paths]`.
+
 ### One version, one toolchain
 
 [autotranscode/toolchain.toml](autotranscode/toolchain.toml) names the version of
@@ -1140,15 +1324,21 @@ and does the rest, with the same text on the page.
 
 ### How a queued update is installed
 
+`autotranscode update` queues a newer release, or installs it straight away when nothing
+is running; `--check` only says whether there is one (exit code 1 when there is). A
+checkout with changes of its own is left alone. jellyfin-ffmpeg and mkvmerge come from
+the system's package manager, not from `update`. In Docker, update the checkout and
+rebuild the image.
+
 `update` writes `update.queued` into the work directory and nothing else. `run`
-notes the films that already had work under way when it began, which go first.
-Before each film it checks for the file, and before any film not among those, it
-installs the update instead of starting it. So a film is only ever encoded by
-one toolchain: the half-done one finishes on the old tools, and only new films
+notes the videos that already had work under way when it began, which go first.
+Before each video it checks for the file, and before any video not among those, it
+installs the update instead of starting it. So a video is only ever encoded by
+one toolchain: the half-done one finishes on the old tools, and only new videos
 meet the new ones.
 
 To install, the run removes the file (a failed build is not retried before every
-film), fast-forwards the checkout, runs the bootstrap stages that the new
+video), fast-forwards the checkout, runs the bootstrap stages that the new
 `toolchain.toml` and the installed tools disagree on, apt's left out, with their
 output in `update.log`, and execs its own command line again (`sys.orig_argv`). It
 holds `run.lock` throughout, so nothing else starts meanwhile. Python opens files
@@ -1183,7 +1373,7 @@ the highlights. The patch clips only when the stream is limited range.
 And it finds each frame's segment of the table by searching from the first, so
 a table with a segment per frame, which lag-1 texture writes to give every frame
 its chosen seed (see [Grain texture](#grain-texture)), cost time with the square
-of the film's length: 230 s for 160,000 frames, every time the table is applied.
+of the video's length: 230 s for 160,000 frames, every time the table is applied.
 For a table whose segments are in time order and do not overlap -- at most one
 covers a frame -- the patch searches on from the last one found: 1.5 s, the video
 packets byte for byte the same. Any other table is searched as before.
@@ -1198,7 +1388,7 @@ through.
 
 ### Why chunks come from L-SMASH-Works
 
-To cut a film into chunks, Av1an needs frame-exact access to it. With `hybrid`,
+To cut a video into chunks, Av1an needs frame-exact access to it. With `hybrid`,
 the only method that needs nothing but FFmpeg, it first lists every keyframe with
 `ffprobe -show_frames`, which decodes the whole video on a single core: 21 minutes
 for a 5-minute 4K excerpt, about ten hours for a 4K feature, before the first chunk
@@ -1255,9 +1445,19 @@ faster than it is.
 
 A C++ tool, usually mkvmerge, aborts with `_S_create_c_locale name not valid` when
 given a locale the machine has never generated. Every child process autotranscode
-starts is given a locale verified to exist, so transcodes are immune.
+starts is given a locale verified to exist, so transcodes are immune. Usually an SSH
+client has sent the names of locales the machine does not have; `doctor` lists them.
 
 ## Resuming, in detail
+
+| | |
+|---|---|
+| `Ctrl-C`, `kill <pid>`, a closed SSH session | Stop and checkpoint (exit code 130). Run the same command again to resume. |
+| `Ctrl-C` twice | Give up on a tool that is slow to stop. Finished chunks are still kept. |
+| `kill -STOP` / `-CONT` on Av1an's process group | Pause in place without losing anything (`ps -o pgid= -C av1an`). |
+| Power cut | As Ctrl-C, less the chunk in flight. |
+
+What a stop keeps, and what starts again:
 
 - **Within a file**: Av1an keeps completed chunks under `work_dir`, so an
   interrupted encode restarts from the chunk it was on.
@@ -1265,7 +1465,7 @@ starts is given a locale verified to exist, so transcodes are immune.
   and the grain estimate, calibration and the mux are still to come. The encode's
   size is then noted in `encode.json`, and a rerun that finds it whole goes
   straight to the grain. Up to 0.4.4 every run began by deleting `encoded.mkv`, so a
-  stop during the grain estimate encoded the film again from its first frame.
+  stop during the grain estimate encoded the video again from its first frame.
 - **The scene list** is kept beside the chunks, not inside Av1an's temp directory.
   Av1an resumes only once it has written its chunk list, which comes after scene
   detection (and, with `hybrid`, after its keyframe scan and split). Stopped before
@@ -1276,23 +1476,23 @@ starts is given a locale verified to exist, so transcodes are immune.
   `sc_method`, `min_scene_len`, `extra_split_sec`, `sc_downscale_height`), so one of
   those changing detects the scenes afresh; CRF and the other encoder flags do not.
 - **Scene detection itself** is all or nothing in Av1an: it keeps nothing until the
-  whole film is decoded, which for 4K on an RK3588 can take more than a day. With a
+  whole video is decoded, which for 4K on an RK3588 can take more than a day. With a
   VapourSynth chunk method (`lsmash`, `ffms2`, `bestsource`), autotranscode
   therefore runs it in five-minute parts: Av1an's own detector (`--sc-only`) with
   the encode's detection settings, on a script that serves one part from the same
   index the encode uses. Each part is kept as it finishes, so a stop loses the part
   in flight, and the parts are merged into the scene list once all are done. Every
-  part starts a new scene, which costs one keyframe per five minutes of film. A
-  film shorter than ten minutes, an ffmpeg-based chunk method, or a part that
+  part starts a new scene, which costs one keyframe per five minutes of video. A
+  video shorter than ten minutes, an ffmpeg-based chunk method, or a part that
   fails leaves detection to Av1an in one go, as before. The probe's frame count
   plans only the first part: each part's script writes down the frames the decoder
-  finds in the whole film, and the rest are planned on that, so a container that
+  finds in the whole video, and the rest are planned on that, so a container that
   overstates its length cannot plan parts past the end. Each part's progress bar
-  is drawn as progress through the whole film, with the time left for all of it,
-  and a line is logged at every 10% of the film (parts kept from an earlier run
+  is drawn as progress through the whole video, with the time left for all of it,
+  and a line is logged at every 10% of the video (parts kept from an earlier run
   count as done, not toward the speed).
 - **The keyframe scan** of the `hybrid` method (`ffprobe -show_frames` over the
-  whole film) is kept the same way, by an `ffprobe` wrapper on Av1an's PATH that
+  whole video) is kept the same way, by an `ffprobe` wrapper on Av1an's PATH that
   saves the scan once it completes and replays it on a rerun.
 - **The grain probe and table** are kept beside the chunks, with a digest of the
   grain settings, the encoder flags SVT's estimate uses, and the source's size and
@@ -1311,12 +1511,12 @@ starts is given a locale verified to exist, so transcodes are immune.
   while they do; one recorded without, as before, was probed for again on every
   run. An unreadable pixel format is not kept: a newer ffprobe may read it. An
   output already at the path this run would write counts without opening the
-  source, so a film encoded by another machine, or in Docker, whose paths and
-  ledger differ, is not numbered among the films to do. The outputs the ledger
+  source, so a video encoded by another machine, or in Docker, whose paths and
+  ledger differ, is not numbered among the videos to do. The outputs the ledger
   records are left out of the queue: written beside their sources, they were
   found with the library and probed, each run, to be skipped as AV1.
-- **One `run` per work directory.** A second `run` would start on the film the
-  first is encoding, since films already under way go first, then resume from the
+- **One `run` per work directory.** A second `run` would start on the video the
+  first is encoding, since videos already under way go first, then resume from the
   same chunks, share one staged copy and one output, and delete the staged source
   under the other when it finished. So `run` holds an `flock` on `run.lock` in the
   work directory and stops at once if another holds it, naming that run's pid.
@@ -1339,7 +1539,7 @@ rerun, before anything else:
   the file for now), `restart` keeping the index, `continue` with the stored flags
   put back on the command line (remembered, so a rerun does not ask again), or
   `skip`. A file left for now keeps its chunks and its staged copy. After `continue`,
-  the grain step and the settings noted in the film go by those flags too: the source
+  the grain step and the settings noted in the file go by those flags too: the source
   is compared through the same deinterlacing and tonemapping, and a denoised encode
   gets its grain back even if `grain.mode` is `never` by then.
 
@@ -1366,15 +1566,20 @@ rename, since the encode it was made from is deleted next, and the source too wi
 `output.replace_source`. The source then goes only if the output reads back within
 a second, or a thousandth, of its length.
 
+`clean` removes work directories, staged copies and half-written outputs that no run
+will use again. It keeps work that can be resumed, a stopped `regrain`'s included
+(`--all` removes it too), and never touches the video a run is working on. Work whose
+source's folder is missing or empty stays as well: the disk may not be mounted.
+
 A `state.json` that cannot be read is moved to `state.json.unreadable` before the
 next change is saved. It used to be overwritten, so a comma lost in a hand edit
-cost the record of every film.
+cost the record of every file.
 
 The one weak spot is a power cut, not a signal. Av1an rewrites `done.json` in place
 after each chunk (`File::create` then `write_all`, with no rename), so losing power
-inside that write leaves a file it later refuses to parse, and the film restarts
+inside that write leaves a file it later refuses to parse, and the video restarts
 from zero. The window is a fraction of a millisecond per chunk against hours of
-encoding, and the cost is one film, so this is worth knowing rather than worth
+encoding, and the cost is one video, so this is worth knowing rather than worth
 engineering around. A UPS closes it entirely.
 
 ### Interlaced sources
@@ -1415,7 +1620,7 @@ which `library.extensions` leaves out.
 ## Dolby Vision
 
 A Dolby Vision title is an ordinary HEVC (or AV1) video plus an RPU carrying
-per-shot metadata. The RPU cannot come with us: Av1an's chunked pipeline does not
+per-shot metadata. The RPU cannot be kept: Av1an's chunked pipeline does not
 carry it through, and it would not survive the re-encode in any case. What matters
 is the base layer underneath, and for every profile but 5 that is a complete
 picture on its own. This is the same trade Jellyfin makes when it transcodes these

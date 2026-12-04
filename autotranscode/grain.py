@@ -13,7 +13,7 @@ steps after the encode:
    film at scene cuts so that several copies run at once, and joins their tables.
    It gets what calibration cannot fix: the grain's texture (how neighbouring
    pixels correlate) and how its strength follows brightness. SVT-AV1's own
-   estimator, "svt", got neither (TECHNICAL.md, "The whole-film estimate").
+   estimator, "svt", got neither (TECHNICAL.md, "The whole-video estimate").
 2. **Time and write** (retime, apply_table). Av1an encodes in chunks that each
    restart at timestamp zero, so the table goes into the finished stream: retimed
    by its packets, then written into the frame headers by grav1synth. Nothing is

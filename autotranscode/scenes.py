@@ -143,7 +143,7 @@ def detect(read: MediaInfo, chain: Toolchain, cfg: Config, work: Path, scenes: P
             ranges = plan(known_frames(folder) or estimate, length)
             if len(ranges) < 2:
                 if known_frames(folder):
-                    log.info("  the film is under %d minutes; Av1an detects its scenes "
+                    log.info("  the video is under %d minutes; Av1an detects its scenes "
                              "in one go", 2 * PART_SECONDS // 60)
                 shutil.rmtree(folder, ignore_errors=True)
                 return

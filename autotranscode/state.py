@@ -171,8 +171,8 @@ class Ledger:
                 break
         os.replace(self.path, aside)
         self._unreadable = False
-        log.warning("the state file that could not be read is kept as %s; mend it and put it "
-                    "back to have its films again", aside)
+        log.warning("the state file that could not be read is kept as %s; repair it and put "
+                    "it back to recover its records", aside)
 
     def get(self, source: Path) -> Record | None:
         return self.records.get(_key(source))

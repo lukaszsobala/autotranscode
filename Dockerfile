@@ -78,8 +78,9 @@ RUN echo /opt/autotranscode/lib > /etc/ld.so.conf.d/autotranscode.conf && ldconf
 COPY autotranscode /opt/autotranscode/app/autotranscode
 RUN python3 -m compileall -q /opt/autotranscode/app
 
-# /config holds autotranscode.toml; /data is home, so the default work_dir and
-# state file land in /data/.cache/autotranscode. Both are meant to be mounted.
+# The configuration is read from /config/autotranscode.toml, if mounted; /data is
+# home, so the default work_dir and state file land in /data/.cache/autotranscode.
+# It is meant to be mounted.
 ENV PATH=/opt/autotranscode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/data \
     XDG_CONFIG_HOME=/config \

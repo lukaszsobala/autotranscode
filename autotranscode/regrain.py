@@ -337,13 +337,13 @@ def take_apart(chain: Toolchain, output: Path, found: list[Track], film: Track,
     try:
         if (video.is_file() and (rest.is_file() or not others)
                 and json.loads(note.read_text(encoding="utf-8")) == stamp):
-            log.info("  the film as an earlier regrain took it apart: its video track, %s",
+            log.info("  already taken apart by an earlier regrain: its video track, %s",
                      human_size(video.stat().st_size))
             return video, rest if others else None
     except (OSError, ValueError):
         pass
     note.unlink(missing_ok=True)
-    log.info("  taking the film apart: its video track and the rest")
+    log.info("  taking the encode apart: its video track and the rest")
     run(split_command(chain, output, film.index, video, rest if others else None))
     note.write_text(json.dumps(stamp), encoding="utf-8")
     return video, rest if others else None
@@ -384,7 +384,7 @@ def put_back(new: Path, output: Path) -> None:
     `output` is the old film or the new one, never half of either."""
     part = output.with_name(output.name + PART_SUFFIX)
     size = new.stat().st_size
-    log.info("  writing the new film back, %s", human_size(size))
+    log.info("  writing the new file back, %s", human_size(size))
     try:
         shutil.copyfile(new, part)
         if part.stat().st_size != size:
@@ -408,7 +408,7 @@ def _new_film_path(output: Path, source: Path, cfg: Config, local: bool) -> Path
     except OSError:
         return beside
     if free < NEW_ROOM * output.stat().st_size:
-        log.warning("  putting the new film together beside the old one: %s free at %s",
+        log.warning("  putting the new file together beside the old one: %s free at %s",
                     human_size(free), staged.parent)
         return beside
     return staged
@@ -445,7 +445,7 @@ def regrain_one(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
         known = cuts.parse(text, frames) if text is not None else None
         starts = known.starts if known is not None else None
         if starts is not None:
-            log.info("  scene list kept in the film: %d scenes", len(starts))
+            log.info("  scene list kept in the file: %d scenes", len(starts))
         else:
             starts = scene_starts(read, chain, cfg, work, frames)
         new_video, table = pipeline.film_grain(read, video, starts, chain, cfg, work)
@@ -498,7 +498,7 @@ def main(cfg: Config, chain: Toolchain, inputs: list[Path], *, dry_run: bool = F
     ledger = Ledger(cfg.state_path)
     found, strangers = targets(inputs, ledger)
     for stranger in strangers:
-        log.warning("%s: no finished film of autotranscode's there (the ledger has none)",
+        log.warning("%s: no finished encode of autotranscode's there (the ledger has none)",
                     stranger)
     if not found:
         log.error("nothing to regrain")
@@ -509,7 +509,7 @@ def main(cfg: Config, chain: Toolchain, inputs: list[Path], *, dry_run: bool = F
             if not force and done_already(chain, cfg, target.output):
                 state += "; its grain is current, left as it is"
             print(f"{target.output}\n    source: {target.source} [{state}]")
-        print(f"{len(found)} film(s); nothing changed (dry run)")
+        print(f"{len(found)} file(s); nothing changed (dry run)")
         return 0
     if cfg.grain.estimator != "svtfg" or cfg.grain.mode == "never":
         log.error("regrain makes the grain of grain.estimator = \"svtfg\"; this config has "
@@ -535,13 +535,13 @@ def _regrain_all(found: list[Target], chain: Toolchain, cfg: Config, ledger: Led
             with progress.showing(target.output.stem):
                 outcome = regrain_one(target, chain, cfg, ledger, force)
         except KeyboardInterrupt:
-            log.warning("stopped; the film is as it was, and a rerun carries on from the "
+            log.warning("stopped; the file is unchanged, and a rerun carries on from the "
                         "grain estimate's finished parts")
             raise
         except (CommandError, OSError, ValueError) as exc:
             failures += 1
             detail = exc.stderr.strip()[-300:] if isinstance(exc, CommandError) else str(exc)
-            log.error("  failed, the film is as it was: %s", detail)
+            log.error("  failed, the file is unchanged: %s", detail)
             continue
         if outcome.startswith("skipped"):
             log.info("  %s", outcome)

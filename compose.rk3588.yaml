@@ -1,6 +1,6 @@
-# Additions for an RK3588 board, on top of compose.yaml:
+# Additions for an RK3588 board, on top of compose.yaml. In .env:
 #
-#   docker compose -f compose.yaml -f compose.rk3588.yaml run --rm autotranscode doctor
+#   COMPOSE_FILE=compose.yaml:compose.rk3588.yaml
 #
 # `doctor` should then report rkmpp decoders and the rk3588 profile.
 
