@@ -108,21 +108,9 @@ to look at first:
 
 ## Docker
 
-The image holds the same tools, and you build it yourself, on amd64 or arm64. Run
-these in the checkout:
-
-```bash
-cp .env.example .env              # then fill it in: folders, time zone, user, hardware
-cp config.example.toml /srv/autotranscode/config/autotranscode.toml   # into your CONFIG_DIR
-docker compose build              # tens of minutes
-docker compose run --rm autotranscode doctor
-docker compose run --rm -d --name transcode autotranscode run /media/videos
-docker logs -f transcode          # watch it
-docker stop transcode             # like Ctrl-C; run it again to resume
-```
-
-The folders are set in `.env`. They have to exist, and your user has to be able to
-write to them:
+The image holds the same tools, and you build it yourself, on amd64 or arm64. In the
+checkout, copy `.env.example` to `.env` and fill it in: folders, time zone, user and
+hardware. The folders have to exist, and your user has to be able to write to them:
 
 | In `.env` | For example | In the container | Holds |
 |---|---|---|---|
@@ -131,6 +119,17 @@ write to them:
 | `DATA_DIR` | `/srv/autotranscode/data` | `/data` | Work in progress and the record of what is done. Keep it, on a fast disk with room |
 | `OUTPUT_DIR` (optional) | `/media/transcodes` | `/transcodes` | Finished encodes, if you want them apart |
 | `STAGING_DIR` (optional) | `/mnt/ssd/staging` | `/staging` | Working copies, for a library on a NAS or a slow disk. Room for 1.5 times your largest video |
+
+Then, with your own `CONFIG_DIR` and `LIBRARY` in place of the example paths:
+
+```bash
+cp config.example.toml /srv/autotranscode/config/autotranscode.toml   # your CONFIG_DIR
+docker compose build              # tens of minutes
+docker compose run --rm autotranscode doctor
+docker compose run --rm -d --name transcode autotranscode run /media/videos   # your LIBRARY
+docker logs -f transcode          # watch it
+docker stop transcode             # like Ctrl-C; run it again to resume
+```
 
 The two optional folders are used once `autotranscode.toml` names them, by their path
 in the container:
