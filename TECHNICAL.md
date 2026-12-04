@@ -37,14 +37,16 @@ source's, and that took four attempts to get right:
    wrong texture. Still available as `grain.estimator = "svt"`, and the fallback
    when a source's frames cannot be matched to the encode's.
 4. **SvtFgEssential over the whole video**, from
-   [SVT-AV1-Essential](https://github.com/nekotrix/SVT-AV1-Essential) 4.3.1, one
-   table entry per frame, calibrated scene by scene. The default. See
+   [SVT-AV1-Essential](https://github.com/nekotrix/SVT-AV1-Essential)
+   (SvtFgEssential 1.1.0, from v4.3.1-fgs_hotfix), one table entry per frame,
+   calibrated scene by scene. The default. See
    [The whole-video estimate](#the-whole-video-estimate).
 
 The table is then **calibrated**: the grain in the result is measured against the
-source's, plane by plane, and the table rescaled to match — in seconds, since only
-the stream headers are rewritten. SVT's colour grain came out twice as strong as the
-source's and showed as speckle until this step existed.
+source's, plane by plane, and the table rescaled to match, luma's also at each
+brightness — in seconds, since only the stream headers are rewritten. SVT's colour
+grain came out twice as strong as the source's and showed as speckle until this
+step existed.
 
 The picture is denoised before encoding when the grain probe scores the video below
 `grain.threshold_db` (44 dB), at a strength picked from that score. Denoising first
@@ -194,8 +196,9 @@ changes many defaults the CRF and variance-boost settings here were judged with.
 **What calibration adds to SvtFgEssential.** The estimator gets right what no
 rescaling could: the texture and the brightness profile (the table above). Its
 strength, on the other hand, came out differently on every film, and differently
-again from scene to scene. These are the factors calibration applied to its
-tables, encoded as a run encodes them:
+again from scene to scene. These are the factors calibration applied to the
+tables of 1.0.0, the release pinned then, with the films encoded as a run encodes
+them:
 
 | film | source | luma | Cb | Cr | luma, 10th–90th percentile of scenes |
 |---|---|---|---|---|---|
@@ -215,8 +218,9 @@ grain looks like, and the source, measured against the result, says how much of
 it to put back.
 
 **The result, on a whole film.** Film A (1080p, 157,013 frames, 341
-scenes), against its earlier grain from the `"svt"` estimate's single table, in
-20 windows spread over the film, measured as above:
+scenes), with SvtFgEssential 1.0.0 and a factor per scene, against its earlier
+grain from the `"svt"` estimate's single table, in 20 windows spread over the film,
+measured as above:
 
 | | luma σ | luma lag-1, horizontal / vertical | luma σ by brightness, dark to bright | luma σ against the source's, by window |
 |---|---|---|---|---|
@@ -560,14 +564,19 @@ with `flags=bicubic:param0=1/3:param1=1/3` stands in for it. On Film G (2160p
 10-bit HEVC) that gave the same 83 cuts as Av1an; unshrunk, it missed two.
 Without av-scenechange, regrain falls back to Av1an's detection.
 
-**What made the grain.** The attachment also names the method: `svtfg` and the
-Essential commit (`pipeline.grain_method`). `regrain` leaves an encode whose grain
-the current method made, read from the attachment alone at the head of the file,
-so a library-wide regrain of several days, stopped, starts again where it was,
-and files `run` encoded since are left alone; a new Essential pin makes every
-encode due again. It is kept in the file rather than in the ledger, whose older
-versions dropped an entry with a field they did not know (and so, saving, lost
-it); the ledger now leaves such fields out instead.
+**What made the grain.** The attachment also names the method: `svtfg`, the
+Essential commit, `lag1` with lag-1 texture, and a revision of the code around the
+estimate, as in `svtfg 2a341eb3ac21 lag1 r1` (`pipeline.grain_method`). `regrain`
+leaves an encode whose grain the current method made, read from the attachment alone
+at the head of the file, so a library-wide regrain of several days, stopped, starts
+again where it was, and files `run` encoded since are left alone. A new Essential
+pin makes every encode due again, and so does a new revision
+(`pipeline.GRAIN_REVISION`). The revision is raised by hand, for a change to
+calibration, texture or seeds that is worth a library's regrain: without it the
+correction at each brightness would have left 0.4.6's encodes alone, since
+calibration's code was not part of the name. The method is kept in the file rather
+than in the ledger, whose older versions dropped an entry with a field they did not
+know (and so, saving, lost it); the ledger now leaves such fields out instead.
 
 **How the encode was made.** The same attachment keeps notes that decide nothing
 (`pipeline.film_notes`): the autotranscode version and date, SVT-AV1's version,
@@ -590,6 +599,15 @@ the staged source.
 
 The estimate's speeds here are SvtFgEssential 1.0.0's. 1.1.0 takes about half the
 CPU time on x86 (see [Why SvtFgEssential is pinned](#why-svtfgessential-is-pinned)).
+Here the gain depends on the video. On the four public-domain excerpts, one run each,
+four processes, decoding included:
+
+| excerpt | 1.0.0, frames/s | 1.1.0 |
+|---|---|---|
+| Night of the Living Dead, 1080p H.264 | 84 | 130 |
+| Charade, 4K HEVC 10-bit | 14 | 20 |
+| JFK at Rice, 720p FFV1 4:2:2 10-bit | 40 | 48 |
+| Apollo 11, 720p MPEG-2 4:2:2 | 43 | 37 |
 
 **The estimate.** SvtFgEssential's automatic analysis is single-threaded: 20
 frames/s for 1080p on one Cortex-A76, 25 for 8-bit input, decoding included, so
@@ -690,7 +708,9 @@ source.mkv
    │
    ├── grav1synth apply -g grain.tbl ... write grain into the bitstream
    │      └── calibrate ................ measure windows of every scene against the
-   │                                     source, rescale each scene, rewrite
+   │                                     source; lag-1 texture and seeds; rescale
+   │                                     each scene, luma also at each brightness;
+   │                                     rewrite
    │
    └── ffmpeg mux ...................... + audio, subtitles, chapters, metadata
           ├── mkvpropedit .............. the scene cuts, kept in the file
@@ -1440,8 +1460,9 @@ What the parts rely on still holds: over 752 frames with seven scenes, parts joi
 differed from one pass in 13 frames, by 0.03% of luma's strength on average over
 all of them.
 
-A new pin makes every encode due again for `regrain`. A change this small is no
-reason to run it.
+A new pin makes every encode due again for `regrain`. This one alone would be no
+reason to run it, but the correction at each brightness came with it, and that is
+(see "Strength by brightness" under [Grain texture](#grain-texture)).
 
 ### Why grav1synth is patched
 

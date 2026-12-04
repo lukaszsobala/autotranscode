@@ -6578,9 +6578,10 @@ class TestSceneCuts(unittest.TestCase):
     def test_the_grain_method_names_the_estimator_build(self):
         cfg = config.Config()
         chain = make_chain(svtfg_commit="9f7ebdc5ffbe3c135b223dd618d5155b43427703")
-        self.assertEqual(pipeline.grain_method(cfg, chain), "svtfg 9f7ebdc5ffbe lag1")
-        cfg.grain.texture = "estimate"
-        self.assertEqual(pipeline.grain_method(cfg, chain), "svtfg 9f7ebdc5ffbe")
+        with unittest.mock.patch.object(pipeline, "GRAIN_REVISION", 3):
+            self.assertEqual(pipeline.grain_method(cfg, chain), "svtfg 9f7ebdc5ffbe lag1 r3")
+            cfg.grain.texture = "estimate"
+            self.assertEqual(pipeline.grain_method(cfg, chain), "svtfg 9f7ebdc5ffbe r3")
         cfg.grain.estimator = "svt"
         self.assertEqual(pipeline.grain_method(cfg, chain), "")
         cfg.grain.estimator, cfg.grain.mode = "svtfg", "never"
@@ -6596,14 +6597,17 @@ class TestSceneCuts(unittest.TestCase):
             cfg.paths.work_dir = str(Path(tmp) / "work")
             target = regrain.Target(output, Record(source=str(source), status="done",
                                                    output=str(output)))
-            current = cuts.attachment_text([0, 9], 20, "svtfg 9f7ebdc5ffbe lag1")
+            current = cuts.attachment_text([0, 9], 20, pipeline.grain_method(cfg, chain))
             with unittest.mock.patch.object(regrain, "kept_text", return_value=current), \
                     unittest.mock.patch.object(regrain, "probe") as probed:
                 outcome = regrain.regrain_one(target, chain, cfg, unittest.mock.Mock())
             self.assertTrue(outcome.startswith("skipped"), outcome)
             probed.assert_not_called()
             older = cuts.attachment_text([0, 9], 20)
-            for found, force in ((older, False), (current, True), (None, False)):
+            # the same estimator build, made before the code around it last changed
+            before = cuts.attachment_text([0, 9], 20, "svtfg 9f7ebdc5ffbe lag1")
+            for found, force in ((older, False), (before, False), (current, True),
+                                 (None, False)):
                 with unittest.mock.patch.object(regrain, "kept_text", return_value=found), \
                         unittest.mock.patch.object(regrain, "probe",
                                                    side_effect=OSError("went on")), \

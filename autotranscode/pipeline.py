@@ -493,15 +493,25 @@ def film_grain(read: MediaInfo, base: Path, scene_starts: Sequence[int] | None,
     return result.video, result.table
 
 
+# Raise this with any change to how grain is made that should make finished films
+# due for `regrain`: calibration, texture, seeds. A change that leaves the grain as
+# it was, or improves it too little to be worth a library's regrain, keeps it.
+#   1  0.4.7: luma's grain corrected at each brightness, not only its level
+GRAIN_REVISION = 1
+
+
 def grain_method(cfg: Config, chain: Toolchain) -> str:
     """What makes a film's grain with these settings, as kept in the film (cuts.py),
     or "" for a method `regrain` does not make: SvtFgEssential, by the commit of
-    Essential it was built from. A new pin makes a new method, and regrain then
-    does every film again. Lag-1 texture (texture.py) is a method of its own."""
+    Essential it was built from, and GRAIN_REVISION for the code around it. A new
+    pin or revision makes a new method, and regrain then does every film again.
+    Lag-1 texture (texture.py) is a method of its own."""
     if cfg.grain.mode == "never" or cfg.grain.estimator != "svtfg":
         return ""
     method = f"svtfg {chain.svtfg_commit[:12] or 'unknown'}"
-    return f"{method} lag1" if cfg.grain.texture == "lag1" else method
+    if cfg.grain.texture == "lag1":
+        method += " lag1"
+    return f"{method} r{GRAIN_REVISION}"
 
 
 def film_notes(info: MediaInfo, argv: Sequence[str], chain: Toolchain,
