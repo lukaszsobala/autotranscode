@@ -203,10 +203,34 @@ def textured(entry: grain.Entry, luma: float, cb: float, cr: float, stream_seed:
     return shaped
 
 
-def scaled(entry: grain.Entry, luma: float, cb: float, cr: float) -> tuple[grain.Entry, bool]:
-    """The entry's strength multiplied per plane, and whether any scaling still
-    passed AV1's 255 after lowering scaling_shift to make room (8 is the least):
-    each step down doubles what a scaling point means."""
+def bent(points: list[float], shape: np.ndarray) -> list[float]:
+    """Luma scaling points (x, y, x, y, ...; x in 8 bits) multiplied by `shape`, a
+    factor per LUMA_BINS bin. The curve is straight between its points, so it gets
+    one at every bin centre to bend at; then those it misses least are dropped until
+    none is idle and at most AV1's 14 are left."""
+    if not points:
+        return points
+    old_x, old_y = np.array(points[0::2]), np.array(points[1::2])
+    centres = np.round(BIN_CENTRES / 4)
+    x = np.unique(np.concatenate((old_x, centres)))
+    y = np.interp(x, old_x, old_y) * np.interp(x, BIN_CENTRES / 4, shape)
+    while len(x) > 2:
+        # what the curve would miss each inner point by, drawn straight past it
+        along = (x[1:-1] - x[:-2]) / (x[2:] - x[:-2])
+        missed = np.abs(y[:-2] + along * (y[2:] - y[:-2]) - y[1:-1])
+        if len(x) <= MOST_LUMA_POINTS and missed.min() >= IDLE_POINT:
+            break
+        drop = 1 + int(np.argmin(missed))
+        x, y = np.delete(x, drop), np.delete(y, drop)
+    return [float(v) for pair in zip(x, y, strict=True) for v in pair]
+
+
+def scaled(entry: grain.Entry, luma: float, cb: float, cr: float,
+           shape: np.ndarray | None = None) -> tuple[grain.Entry, bool]:
+    """The entry's strength multiplied per plane, luma's also by `shape` across
+    brightness (Sums.shape), and whether any scaling still passed AV1's 255 after
+    lowering scaling_shift to make room (8 is the least): each step down doubles
+    what a scaling point means."""
     if not entry.apply:
         return entry, False
     factors = {"sY": luma, "sCb": cb, "sCr": cr}
@@ -219,6 +243,8 @@ def scaled(entry: grain.Entry, luma: float, cb: float, cr: float) -> tuple[grain
         if fields[0] in factors and len(fields) > 1:
             count = int(fields[1])
             values = [float(v) for v in fields[2:2 + 2 * count]]
+            if shape is not None and fields[0] == "sY":
+                values = bent(values, shape)
             for index in range(1, len(values), 2):
                 values[index] *= factors[fields[0]]
                 peak = max(peak, values[index])
@@ -231,8 +257,8 @@ def scaled(entry: grain.Entry, luma: float, cb: float, cr: float) -> tuple[grain
     for number, values in wanted.items():
         for index in range(1, len(values), 2):
             values[index] = max(0, min(255, round(values[index] / 2 ** drop)))
-        fields = lines[number]
-        lines[number] = [fields[0], fields[1], *(str(int(v)) for v in values)]
+        lines[number] = [lines[number][0], str(len(values) // 2),
+                         *(str(int(v)) for v in values)]
     return grain.replace_body(entry, tuple(" ".join(f) for f in lines)), over
 
 
@@ -258,6 +284,19 @@ MIN_PIXELS = 16 * BLOCK * BLOCK
 # film's offsets no longer reach it: a 4K web release's Cr read 0.64 with them,
 # 0.44 without.
 LEAST_CHROMA = 0.5
+# Luma's grain is also summed by brightness, in bins of 32 (10-bit), to correct the
+# estimate's curve and not just its level (Sums.shape). A bin takes in its
+# neighbours by a Gaussian of SHAPE_WIDTH, and SHAPE_PRIOR blocks' worth of "as it
+# is", so that a few blocks bend nothing much. Halving or tripling the width, or a
+# prior of 16 to 256, did about as well on frames calibration had not measured.
+LUMA_BINS = 32
+BIN_CENTRES = (np.arange(LUMA_BINS) + 0.5) * 1024 / LUMA_BINS
+SHAPE_WIDTH = 32.0
+SHAPE_PRIOR = 64
+SHAPE_LIMIT = 3.0       # at most this much up or down from the single factor
+MOST_LUMA_POINTS = 14   # AV1's limit
+IDLE_POINT = 0.1        # a scaling point the curve would miss by less does nothing
+_NEARBY = np.exp(-0.5 * ((BIN_CENTRES[:, None] - BIN_CENTRES[None, :]) / SHAPE_WIDTH) ** 2)
 
 
 @dataclass(slots=True)
@@ -273,6 +312,8 @@ class Sums:
     frames: int = 0             # frames measured
     # pixels summed in `added`: the passes are compared per pixel, never by sums
     added_count: list[int] = field(default_factory=lambda: [0, 0, 0])
+    # luma's again, by the block's brightness: rows lost, its pixels, added, its pixels
+    by_level: np.ndarray = field(default_factory=lambda: np.zeros((4, LUMA_BINS)))
 
     @classmethod
     def empty(cls) -> Sums:
@@ -283,6 +324,7 @@ class Sums:
             mine, theirs = getattr(self, name), getattr(other, name)
             for p in range(3):
                 mine[p] += theirs[p]
+        self.by_level = self.by_level + other.by_level
         self.frames += other.frames
 
     def rms(self, plane: int) -> float | None:
@@ -312,6 +354,26 @@ class Sums:
             return None
         return math.sqrt((self.lost[plane] / self.count[plane])
                          / (self.added[plane] / self.added_count[plane]))
+
+    def scaled_by(self, luma: float) -> Sums:
+        """Only what `shape` reads, as if luma's grain had been `luma` times as strong."""
+        out = Sums.empty()
+        out.by_level = self.by_level * np.array([1.0, 1.0, luma ** 2, 1.0])[:, None]
+        return out
+
+    def shape(self, around: np.ndarray | None = None) -> np.ndarray:
+        """How much more to scale luma's synthetic grain at each brightness, a factor
+        per bin, so that it matches the lost grain there and not only over all.
+        Bins with little measured stay near `around` (no change, without it)."""
+        start = np.ones(LUMA_BINS) if around is None else around
+        lost, pixels, added, added_pixels = self.by_level
+        seen = (pixels > 0) & (added_pixels > 0) & (added > 0)
+        ratio = np.ones(LUMA_BINS)
+        ratio[seen] = (lost[seen] / pixels[seen]) / (added[seen] / added_pixels[seen])
+        ratio = np.clip(ratio / start ** 2, SHAPE_LIMIT ** -2, SHAPE_LIMIT ** 2)
+        blocks = np.where(seen, pixels / BLOCK ** 2, 0.0)
+        power = (_NEARBY @ (blocks * ratio) + SHAPE_PRIOR) / (_NEARBY @ blocks + SHAPE_PRIOR)
+        return np.clip(start * np.sqrt(power), 1 / SHAPE_LIMIT, SHAPE_LIMIT)
 
 
 _RAMP = np.arange(BLOCK, dtype=np.float32) - (BLOCK - 1) / 2
@@ -391,6 +453,8 @@ def frame_sums(source: list[np.ndarray] | None, base: list[np.ndarray],
         size = BLOCK // step
         corners = [(y // step, x // step) for y, x in blocks]
         ref = tiles(base[plane], corners, size)
+        if plane == 0:
+            bins = np.clip(ref.mean(axis=(1, 2)) * LUMA_BINS / 1024, 0, LUMA_BINS - 1).astype(int)
         if source is not None:
             d = detrended(tiles(source[plane], corners, size) - ref)
             out.lost[plane] += float((d * d).sum())
@@ -398,10 +462,16 @@ def frame_sums(source: list[np.ndarray] | None, base: list[np.ndarray],
             out.right[plane] += float((d[:, :, 1:] * d[:, :, :-1]).sum()) * size / (size - 1)
             out.down[plane] += float((d[:, 1:, :] * d[:, :-1, :]).sum()) * size / (size - 1)
             out.count[plane] += d.size
+            if plane == 0:
+                out.by_level[0] += np.bincount(bins, (d * d).sum(axis=(1, 2)), LUMA_BINS)
+                out.by_level[1] += np.bincount(bins, minlength=LUMA_BINS) * size * size
         if grainy is not None:
             g = detrended(tiles(grainy[plane], corners, size) - ref)
             out.added[plane] += float((g * g).sum())
             out.added_count[plane] += g.size
+            if plane == 0:
+                out.by_level[2] += np.bincount(bins, (g * g).sum(axis=(1, 2)), LUMA_BINS)
+                out.by_level[3] += np.bincount(bins, minlength=LUMA_BINS) * size * size
     return out
 
 
