@@ -443,6 +443,21 @@ the 4K excerpt, areas at 704-735 got 3.5 times the grain they lost: 0.92 against
 (rms, 10-bit), in 0.2% of the scene's flat blocks, of which calibration had seen two.
 Both are less than one 10-bit level, so it was left alone.
 
+Two whole films, 87 and 109 minutes in 1080p, were then given new grain with
+`regrain` and measured the same way on 699 windows of 4 frames each, none of them
+calibration's. Here 0.4.6 is 1.0.0 with a factor per scene:
+
+| | black and white, 0.4.6 | now | colour, 0.4.6 | now |
+|---|---|---|---|---|
+| mean error | 0.557 | 0.249 | 0.175 | 0.087 |
+| added against lost, darkest band (luma 64-127) | x1.61 | x1.02 | x1.04 | x1.00 |
+| added against lost, luma 192-255 | x0.83 | x0.96 | x0.94 | x1.01 |
+| a scene's luma as a whole, spread | 0.187 | 0.082 | 0.266 | 0.133 |
+
+The spread is the rms over scenes of the log of added over lost. The black-and-white
+film's error is the larger because more than half of its flat blocks are near black
+and lost little grain (1.4, 10-bit), where a small difference is a large ratio.
+
 Chroma keeps its one factor per scene and plane: correcting it by luma's brightness
 helped some excerpts and hurt others.
 
