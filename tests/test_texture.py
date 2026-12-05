@@ -427,6 +427,115 @@ class TestPairs(unittest.TestCase):
         self.assertIn("film_grain", argv[argv.index("/s.mkv"):second_input])
 
 
+class TestShapeByBrightness(unittest.TestCase):
+    """Luma's scaling curve corrected at each brightness, not only in level."""
+
+    def sums(self, levels: dict[int, tuple[float, float, int]]) -> texture.Sums:
+        """{10-bit brightness: (lost, added, blocks)}, energies a pixel."""
+        out = texture.Sums.empty()
+        for at, (lost, added, blocks) in levels.items():
+            pixels = blocks * texture.BLOCK ** 2
+            out.by_level[:, at * texture.LUMA_BINS // 1024] += (
+                lost * pixels, pixels, added * pixels, pixels)
+        return out
+
+    def at(self, shape, level: int) -> float:
+        return float(shape[level * texture.LUMA_BINS // 1024])
+
+    def test_shadows_too_strong_are_weakened_and_the_rest_left(self):
+        shape = self.sums({100: (4.0, 8.0, 50_000), 600: (16.0, 16.0, 50_000)}).shape()
+        self.assertAlmostEqual(self.at(shape, 100), 0.5 ** 0.5, places=2)
+        self.assertAlmostEqual(self.at(shape, 600), 1.0, places=2)
+        self.assertAlmostEqual(self.at(shape, 900), 1.0, places=2)     # nothing measured
+
+    def test_a_few_blocks_bend_little(self):
+        few = self.at(self.sums({100: (4.0, 8.0, 4)}).shape(), 100)
+        many = self.at(self.sums({100: (4.0, 8.0, 4000)}).shape(), 100)
+        self.assertGreater(few, 0.95)
+        self.assertLess(many, 0.75)
+
+    def test_a_scene_bends_around_the_films_shape(self):
+        film = self.sums({100: (4.0, 8.0, 50_000)}).shape()
+        unmeasured = texture.Sums.empty().shape(film)
+        np.testing.assert_allclose(unmeasured, film)
+        scene = self.sums({100: (8.0, 8.0, 50_000)}).shape(film)
+        self.assertAlmostEqual(self.at(scene, 100), 1.0, places=2)
+
+    def test_near_black_without_grain_leaves_the_grainy_levels_beside_it(self):
+        # JFK at Rice: almost half its flat blocks lie just above black and lost next
+        # to nothing, and the grain is all in the levels right above them. Smoothed
+        # over both, the correction took a tenth of the grain away.
+        levels = {80: (3.5, 14.0, 9000), 112: (49.0, 40.0, 10_000), 144: (72.0, 56.0, 800)}
+        shape = self.sums(levels).shape()
+        got = sum(added * blocks * self.at(shape, at) ** 2
+                  for at, (_, added, blocks) in levels.items())
+        want = sum(lost * blocks for lost, _, blocks in levels.values())
+        self.assertAlmostEqual((got / want) ** 0.5, 1.0, delta=0.01)
+        for at, (lost, added, _) in levels.items():
+            self.assertAlmostEqual(self.at(shape, at) * (added / lost) ** 0.5, 1.0, delta=0.3)
+        self.assertAlmostEqual(self.at(shape, 112) * (40 / 49) ** 0.5, 1.0, delta=0.03)
+
+    def test_the_total_is_matched_to_what_the_scene_lost(self):
+        film = self.sums({100: (4.0, 8.0, 50_000)}).shape()
+        levels = {72: (2.0, 9.0, 3000), 88: (30.0, 20.0, 3000), 104: (12.0, 25.0, 3000)}
+        shape = self.sums(levels).shape(film)
+        got = sum(added * self.at(shape, at) ** 2 for at, (_, added, _) in levels.items())
+        self.assertAlmostEqual((got / 44.0) ** 0.5, 1.0, delta=0.02)
+
+    def test_a_few_blocks_do_not_move_the_total(self):
+        shape = self.sums({100: (40.0, 8.0, 2)}).shape()
+        self.assertLess(abs(self.at(shape, 900) - 1), 0.1)
+
+    def test_a_bin_past_the_limit_does_not_raise_the_others(self):
+        shape = self.sums({100: (900.0, 1.0, 5000), 600: (16.0, 16.0, 50_000)}).shape()
+        self.assertAlmostEqual(self.at(shape, 100), texture.SHAPE_LIMIT, delta=0.05)
+        self.assertAlmostEqual(self.at(shape, 600), 1.0, delta=0.02)
+
+    def test_grain_drawn_as_nothing_does_not_run_away(self):
+        shape = self.sums({100: (4.0, 1e-6, 50_000), 300: (4.0, 0.0, 50_000)}).shape()
+        self.assertLessEqual(shape.max(), texture.SHAPE_LIMIT)
+        self.assertTrue(np.isfinite(shape).all())
+
+    def test_bins_take_each_block_by_its_brightness(self):
+        base = np.full((64, 64), 100.0, np.float32)
+        base[:, 32:] = 600.0
+        rng = np.random.default_rng(1)
+        grainy = base + rng.normal(0, 4, base.shape).astype(np.float32)
+        half = np.full((32, 32), 512.0, np.float32)
+        blocks = [(y, x) for y in (0, 32) for x in (0, 32)]
+        lost = texture.frame_sums([grainy, half, half], [base, half, half], None, blocks)
+        self.assertEqual(sorted(np.flatnonzero(lost.by_level[1])), 
+                         [at * texture.LUMA_BINS // 1024 for at in (100, 600)])
+        self.assertAlmostEqual(lost.by_level[0].sum(), lost.lost[0], delta=1)
+        self.assertEqual(lost.by_level[1].sum(), lost.count[0])
+        self.assertEqual(lost.by_level[2:].sum(), 0)
+        added = texture.frame_sums(None, [base, half, half], [grainy, half, half], blocks)
+        np.testing.assert_allclose(added.by_level[2:], lost.by_level[:2])
+
+    def test_a_curve_left_alone_keeps_its_points(self):
+        points = [0.0, 30.0, 27.0, 39.0, 67.0, 80.0, 255.0, 60.0]
+        self.assertEqual(texture.bent(points, np.ones(texture.LUMA_BINS)), points)
+        self.assertEqual(texture.bent([], np.ones(texture.LUMA_BINS)), [])
+
+    def test_a_bent_curve_follows_its_shape_within_av1s_points(self):
+        shape = 1 + 0.5 * np.sin(texture.BIN_CENTRES / 120)
+        points = texture.bent([0.0, 40.0, 255.0, 120.0], shape)
+        x, y = np.array(points[0::2]), np.array(points[1::2])
+        self.assertLessEqual(len(x), texture.MOST_LUMA_POINTS)
+        self.assertTrue((np.diff(x) > 0).all())
+        at = np.arange(4, 252)
+        want = np.interp(at, [0, 255], [40, 120]) * np.interp(at, texture.BIN_CENTRES / 4, shape)
+        self.assertLess(np.abs(np.interp(at, x, y) / want - 1).max(), 0.08)
+
+    def test_a_bent_entry_is_valid_and_keeps_its_chroma(self):
+        shape = 1 + 0.9 * np.sin(texture.BIN_CENTRES / 60)
+        out, _ = texture.scaled(ENTRY, 1.0, 1.0, 1.0, shape)
+        grain.check_entry(out)
+        self.assertNotEqual(out.body[1], ENTRY.body[1])
+        self.assertEqual([x for x in out.body if x.startswith(("sC", "c"))],
+                         [x for x in ENTRY.body if x.startswith(("sC", "c"))])
+
+
 class TestLag1Calibration(unittest.TestCase):
     """apply_lag1: texture from the source's grain, then strength in the same blocks."""
 
@@ -493,6 +602,29 @@ class TestLag1Calibration(unittest.TestCase):
         # the second pass measures the windows the first kept
         self.assertEqual(measured.call_args_list[1].args[1],
                          [scenegrain.Window(0, 0, 1, 4), scenegrain.Window(1, 24, 25, 4)])
+
+    def test_the_curve_is_bent_by_brightness(self):
+        # As strong as wanted over all, but twice the energy in the shadows.
+        lost = {0: self.sums(8, 8.0, 0.0, 0.3)}
+        added = {0: self.sums(8, 0.0, 8.0, 0.0)}
+        pixels = 5000 * texture.BLOCK ** 2
+        shadows = 112 * texture.LUMA_BINS // 1024       # 28 in 8 bits
+        lost[0].by_level[0:2, shadows] = (4.0 * pixels, pixels)
+        added[0].by_level[2:4, shadows] = (8.0 * pixels, pixels)
+        _, written, notes, _ = self.run_lag1(lost, added)
+        first = grain.parse_entries(written["grain_uncalibrated.tbl"])
+        final = grain.parse_entries(written["grain.tbl"])
+
+        def strength(entry: grain.Entry, level: int) -> float:
+            values = [int(v) for v in entry.body[1].split()[2:]]
+            return float(np.interp(level, values[0::2], values[1::2]))
+
+        for frame in (2, 40):               # scene 1 was not measured: the film's shape
+            self.assertAlmostEqual(strength(final[frame], 28) / strength(first[frame], 28),
+                                   0.5 ** 0.5, delta=0.03)
+            self.assertAlmostEqual(strength(final[frame], 200) / strength(first[frame], 200),
+                                   1.0, delta=0.02)
+        self.assertEqual(len(notes["texture"]["luma_by_level"]), texture.LUMA_BINS)
 
     def test_an_encode_that_lost_nothing_ends_after_one_pass(self):
         lost = {0: self.sums(8, 0.0, 0.0, 0.0)}

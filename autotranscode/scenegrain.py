@@ -846,6 +846,7 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         mine = lost.get(scene)
         if mine is not None:
             mine.added, mine.added_count = sums.added, sums.added_count
+            mine.by_level[2:] = sums.by_level[2:]
     film_added = texture.Sums.empty()
     for sums in added.values():
         film_added.add(sums)
@@ -857,12 +858,30 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         own = [sums.factor(p) for p in range(3)]
         scenes[scene] = tuple(shrink(own[p], film[p], sums.frames, prior) for p in range(3))
     calibration = Calibration(True, film, scenes, measured)  # type: ignore[arg-type]
+    # The factors match the grain's level; what is left is the estimate's curve over
+    # brightness, corrected for the film and then, around that, for each scene.
+    levelled = {scene: sums.scaled_by(scenes[scene][0]) for scene, sums in lost.items()}
+    whole = texture.Sums.empty()
+    for sums in levelled.values():
+        whole.add(sums)
+    film_shape = whole.shape()
+    shapes = {scene: sums.shape(film_shape) for scene, sums in levelled.items()}
+    film_texture["luma_by_level"] = [float(v) for v in film_shape]
+
+    @functools.lru_cache(maxsize=64)
+    def strengthened(body: tuple[str, ...], scene: int) -> tuple[tuple[str, ...], bool]:
+        out, over = texture.scaled(grain.Entry(True, 0, body), *calibration.for_scene(scene),
+                                   shape=shapes.get(scene, film_shape))
+        return out.body, over
+
     final_entries = []
     saturated = 0
     for frame, entry in enumerate(shaped):
-        out, over = texture.scaled(entry, *calibration.for_scene(scene_of(starts, frame)))
-        final_entries.append(out)
-        saturated += over
+        if entry.apply:
+            body, over = strengthened(entry.body, scene_of(starts, frame))
+            entry = grain.replace_body(entry, body)
+            saturated += over
+        final_entries.append(entry)
     _check(final_entries)
     grain.keep_calibration(work, measured, True, film,
                            {starts[s]: f for s, f in scenes.items() if 0 <= s < len(starts)},

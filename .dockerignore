@@ -1,6 +1,9 @@
-# The image needs the package and two build scripts; nothing else goes to the builder.
+# The image needs the package, its build scripts and the licence; nothing else goes
+# to the builder.
 *
 !autotranscode/
+!LICENSE
 !scripts/bootstrap.sh
+!scripts/image-licenses.sh
 !scripts/grav1synth-0.2.0-grain-flag.patch
 **/__pycache__

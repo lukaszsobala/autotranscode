@@ -1,7 +1,8 @@
 # autotranscode with everything it drives, for Linux on arm64 or x86-64 and for
 # Apple silicon Macs (whose Docker runs an arm64 Linux VM). See "Docker" in the README.
+# scripts/docker-publish.sh builds the images on Docker Hub from this.
 #
-#   docker compose build
+#   docker compose build      # with compose.build.yaml in COMPOSE_FILE, as it says
 #   docker compose run --rm autotranscode doctor
 #
 # The tools are built by scripts/bootstrap.sh, stage by stage, so the image and
@@ -16,10 +17,13 @@ ARG JOBS=
 ENV DEBIAN_FRONTEND=noninteractive \
     PREFIX=/opt/autotranscode \
     BUILD_DIR=/build \
+    KEEP_BUILD_DIR=1 \
     CARGO_INSTALL_ROOT=/opt/autotranscode \
     PATH=/opt/autotranscode/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 COPY scripts/bootstrap.sh scripts/grav1synth-0.2.0-grain-flag.patch \
      autotranscode/toolchain.toml /src/
+# The sources stay until their licences are collected, below. None of this stage is
+# in the image but what the next one copies.
 # One layer per stage, so that changing a pin rebuilds only what follows it.
 RUN /src/bootstrap.sh deps
 RUN /src/bootstrap.sh svtav1
@@ -36,6 +40,8 @@ RUN /src/bootstrap.sh lsmash
 RUN CARGO_BUILD_JOBS="${JOBS:-$(nproc)}" /src/bootstrap.sh av1an
 RUN CARGO_BUILD_JOBS="${JOBS:-$(nproc)}" /src/bootstrap.sh grav1synth
 RUN CARGO_BUILD_JOBS="${JOBS:-$(nproc)}" /src/bootstrap.sh scenechange
+COPY scripts/image-licenses.sh /src/
+RUN /src/image-licenses.sh /licenses
 # Keep what runs, drop what only built things. Then name the Debian packages the
 # binaries link against, so the runtime image installs exactly those.
 RUN rm -rf "$PREFIX/include" "$PREFIX/lib/pkgconfig" "$PREFIX/share" "$PREFIX/.crates"* \
@@ -49,7 +55,7 @@ RUN rm -rf "$PREFIX/include" "$PREFIX/lib/pkgconfig" "$PREFIX/share" "$PREFIX/.c
  && cat "$PREFIX/runtime-packages"
 
 
-FROM debian:${DEBIAN_RELEASE}-slim
+FROM debian:${DEBIAN_RELEASE}-slim AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=build /opt/autotranscode /opt/autotranscode
 COPY scripts/bootstrap.sh autotranscode/toolchain.toml /tmp/
@@ -77,6 +83,13 @@ RUN echo /opt/autotranscode/lib > /etc/ld.so.conf.d/autotranscode.conf && ldconf
  && mkdir -m 1777 /data /config
 COPY autotranscode /opt/autotranscode/app/autotranscode
 RUN python3 -m compileall -q /opt/autotranscode/app
+COPY --from=build /licenses /usr/share/doc/autotranscode
+COPY LICENSE /usr/share/doc/autotranscode/
+
+LABEL org.opencontainers.image.title="autotranscode" \
+      org.opencontainers.image.description="Shrinks a video library to AV1 and keeps the film grain" \
+      org.opencontainers.image.source="https://github.com/lukaszsobala/autotranscode" \
+      org.opencontainers.image.documentation="https://github.com/lukaszsobala/autotranscode#docker"
 
 # The configuration is read from /config/autotranscode.toml, if mounted; /data is
 # home, so the default work_dir and state file land in /data/.cache/autotranscode.

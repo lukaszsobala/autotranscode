@@ -12,13 +12,13 @@ afterwards, by measuring the result against the source (scenegrain.py). Only
 this tool is taken from Essential, not its encoder, which changes defaults the
 encoder settings here were judged with.
 
-Its analysis is single-threaded: 20 frames/s at 1080p on one Cortex-A76. But it
-keeps nothing across a scene cut, so the film is split at Av1an's scene starts
-into parts of whole scenes, each part estimated by its own process, and the
-parts' entries simply follow each other: the same table as one pass, in a
-fraction of the time. Each part is decoded from a seek, on a hardware decoder
-where that gives software's frames exactly (verify.decode_args), and found by its
-frames' timestamps, so the frames are exactly the encode's.
+Its analysis is single-threaded: 20 frames/s at 1080p on one Cortex-A76 (release
+1.0.0; 1.1.0 is faster). But it keeps nothing across a scene cut, so the film is
+split at Av1an's scene starts into parts of whole scenes, each part estimated by
+its own process, and the parts' entries simply follow each other: the same table
+as one pass, in a fraction of the time. Each part is decoded from a seek, on a
+hardware decoder where that gives software's frames exactly (verify.decode_args),
+and found by its frames' timestamps, so the frames are exactly the encode's.
 
 The parts are kept as they finish, so a stop loses only those in flight. The
 table they make is in frame order and timed by frame number; grain.retime times

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 364" width="820" height="364" role="img" aria-labelledby="t">
+<title id="t">How the grain is made: 1 split into scenes; then scene by scene 2 encode, 3 estimate, 4 measure, 5 draw, 6 correct; then 7 write, and the player draws the grain</title>
+<style>
+text { font-family: -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 14px; text-anchor: middle; fill: #1f2328 }
+.step { font-weight: 600; font-size: 15px } .tool { font-style: italic; fill: #57606a }
+.frame { font-weight: 600; fill: #818b98 } .line { fill: none; stroke: #818b98; stroke-width: 1.6 }
+.whole { fill: #f0f3f6; stroke: #8c959f } .scene { fill: #e6f0ff; stroke: #4d8df0 } .end { fill: #fff; stroke: #8c959f }
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#818b98"/></marker></defs>
+<rect x="272" y="4" width="544" height="356" rx="8" class="line" stroke-dasharray="6 4"/>
+<text class="frame" x="678" y="28">Scene by scene</text>
+<rect class="end" x="10" y="4" width="200" height="36" rx="18"/>
+<text x="110" y="27">Source video</text>
+<rect class="whole" x="10" y="60" width="200" height="72" rx="6"/>
+<text class="step" x="110" y="82">1. Split</text>
+<text class="tool" x="110" y="101">Av1an</text>
+<text x="110" y="120">Find the scenes</text>
+<rect class="whole" x="10" y="222" width="200" height="72" rx="6"/>
+<text class="step" x="110" y="244">7. Write</text>
+<text class="tool" x="110" y="263">grav1synth</text>
+<text x="110" y="282">Add it, no re-encoding</text>
+<rect class="end" x="10" y="314" width="200" height="46" rx="23"/>
+<text x="110" y="333">The player draws it</text>
+<text class="tool" x="110" y="351">mpv, VLC, browsers</text>
+<rect class="scene" x="292" y="40" width="236" height="72" rx="6"/>
+<text class="step" x="410" y="62">2. Encode</text>
+<text class="tool" x="410" y="81">Av1an, SVT-AV1</text>
+<text x="410" y="100">Most of the grain is lost</text>
+<rect class="scene" x="560" y="97" width="236" height="72" rx="6"/>
+<text class="step" x="678" y="119">3. Estimate</text>
+<text class="tool" x="678" y="138">SvtFgEssential</text>
+<text x="678" y="157">How strong was the grain?</text>
+<rect class="scene" x="292" y="154" width="236" height="72" rx="6"/>
+<text class="step" x="410" y="176">4. Measure</text>
+<text class="tool" x="410" y="195">autotranscode, ffmpeg</text>
+<text x="410" y="214">How much of it was lost?</text>
+<rect class="scene" x="560" y="211" width="236" height="72" rx="6"/>
+<text class="step" x="678" y="233">5. Draw</text>
+<text class="tool" x="678" y="252">autotranscode, grav1synth</text>
+<text x="678" y="271">New grain like the source's</text>
+<rect class="scene" x="292" y="268" width="236" height="72" rx="6"/>
+<text class="step" x="410" y="290">6. Correct</text>
+<text class="tool" x="410" y="309">autotranscode, ffmpeg</text>
+<text x="410" y="328">Match shadows to highlights</text>
+<path class="line" marker-end="url(#a)" d="M110 40V59"/>
+<path class="line" marker-end="url(#a)" d="M210 96H235q6 0 6 -6V82q0 -6 6 -6H291"/>
+<path class="line" marker-end="url(#a)" d="M528 76H672q6 0 6 6V96"/>
+<path class="line" marker-end="url(#a)" d="M560 133H416q-6 0 -6 6V153"/>
+<path class="line" marker-end="url(#a)" d="M528 190H672q6 0 6 6V210"/>
+<path class="line" marker-end="url(#a)" d="M560 247H416q-6 0 -6 6V267"/>
+<path class="line" marker-end="url(#a)" d="M292 304H247q-6 0 -6 -6V264q0 -6 -6 -6H211"/>
+<path class="line" marker-end="url(#a)" d="M110 294V313"/>
+</svg>

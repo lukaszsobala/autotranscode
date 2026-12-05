@@ -37,14 +37,16 @@ source's, and that took four attempts to get right:
    wrong texture. Still available as `grain.estimator = "svt"`, and the fallback
    when a source's frames cannot be matched to the encode's.
 4. **SvtFgEssential over the whole video**, from
-   [SVT-AV1-Essential](https://github.com/nekotrix/SVT-AV1-Essential) 4.3.1, one
-   table entry per frame, calibrated scene by scene. The default. See
+   [SVT-AV1-Essential](https://github.com/nekotrix/SVT-AV1-Essential)
+   (SvtFgEssential 1.1.0, from v4.3.1-fgs_hotfix), one table entry per frame,
+   calibrated scene by scene. The default. See
    [The whole-video estimate](#the-whole-video-estimate).
 
 The table is then **calibrated**: the grain in the result is measured against the
-source's, plane by plane, and the table rescaled to match — in seconds, since only
-the stream headers are rewritten. SVT's colour grain came out twice as strong as the
-source's and showed as speckle until this step existed.
+source's, plane by plane, and the table rescaled to match, luma's also at each
+brightness — in seconds, since only the stream headers are rewritten. SVT's colour
+grain came out twice as strong as the source's and showed as speckle until this
+step existed.
 
 The picture is denoised before encoding when the grain probe scores the video below
 `grain.threshold_db` (44 dB), at a strength picked from that score. Denoising first
@@ -194,8 +196,9 @@ changes many defaults the CRF and variance-boost settings here were judged with.
 **What calibration adds to SvtFgEssential.** The estimator gets right what no
 rescaling could: the texture and the brightness profile (the table above). Its
 strength, on the other hand, came out differently on every film, and differently
-again from scene to scene. These are the factors calibration applied to its
-tables, encoded as a run encodes them:
+again from scene to scene. These are the factors calibration applied to the
+tables of 1.0.0, the release pinned then, with the films encoded as a run encodes
+them:
 
 | film | source | luma | Cb | Cr | luma, 10th–90th percentile of scenes |
 |---|---|---|---|---|---|
@@ -215,8 +218,9 @@ grain looks like, and the source, measured against the result, says how much of
 it to put back.
 
 **The result, on a whole film.** Film A (1080p, 157,013 frames, 341
-scenes), against its earlier grain from the `"svt"` estimate's single table, in
-20 windows spread over the film, measured as above:
+scenes), with SvtFgEssential 1.0.0 and a factor per scene, against its earlier
+grain from the `"svt"` estimate's single table, in 20 windows spread over the film,
+measured as above:
 
 | | luma σ | luma lag-1, horizontal / vertical | luma σ by brightness, dark to bright | luma σ against the source's, by window |
 |---|---|---|---|---|
@@ -283,8 +287,9 @@ Intel" under [Hardware](#hardware-the-encode-in-software-decoding-where-it-is-ex
 ### Grain texture
 
 With `grain.texture = "lag1"`, the default, SvtFgEssential's table keeps its
-scaling curves -- how strong the grain is at each brightness -- and everything
-else about the grain is chosen afresh: its texture, its seeds and its strength
+scaling curves -- how strong the grain is at each brightness -- as a start, and
+everything else about the grain is chosen afresh: its texture, its seeds and its
+strength, which also corrects luma's curve
 (`scenegrain.apply_lag1`, `texture.py`).
 
 **What was wrong.** SvtFgEssential fits AR coefficients of lag 3: each grain
@@ -408,12 +413,83 @@ measured and drawn correlations go into the file's notes with the factors.
 
 Over the four public-domain excerpts in
 [docs/grain-examples.md](docs/grain-examples.md), measured on every 48th frame of
-the finished files, the grain put back in flat areas was 102% (Night of the
-Living Dead), 94% (Apollo 11), 97% (JFK) and 105% (Charade) of the grain lost.
-Calibration scales the estimate's brightness curve but never reshapes it, and on
-Charade it shows: 103% in the darkest flat areas (10-bit luma 64-127, 79% of what
-was measured), 107% at 128-191 and 119% at 192-255. Too few brighter areas were
-flat to measure.
+the finished files, the grain put back in flat areas is 102% (Night of the
+Living Dead), 94% (Apollo 11), 96% (JFK) and 106% (Charade) of the grain lost. With
+0.4.6, which scaled the estimate's brightness curve but never reshaped it, the totals
+were much the same (102, 94, 97 and 105%), but not the strength at each brightness:
+JFK's flat areas just above black (10-bit luma 64-95, 44% of what was measured) had
+twice the grain they lost, 206%, and the grainier ones at 96-127 had 88%.
+
+**Strength by brightness.** So luma's curve is now corrected at each brightness too
+(`texture.Sums.shape`, `texture.bent`). The same flat blocks, lost and added grain
+alike, are also summed by the block's mean in the encode, in 64 bins over the 10-bit
+range. Once the scene's factor is taken out, what is left of lost over added in each
+bin bends the curve there: first for the whole video, then for each scene around the
+video's shape. A bin shares its neighbours' blocks (a Gaussian of 16 levels) and
+carries 64 blocks' worth of "leave it as it is", so a handful of blocks bends nothing
+much, and no bin moves more than three times up or down. The bent curve is then
+scaled so that, over all, it adds what was lost. It gets a point at every bin centre,
+and the points it misses least are dropped until AV1's 14 are left.
+
+The bins' width and the last scaling matter where grain rises steeply, as it does in
+JFK just above black. With 32 bins, a Gaussian of 32 levels and no scaling, the many
+near-black blocks, which had lost hardly any grain, pulled the grainy levels beside
+them down, and the total fell to 86%. Now, by luma band, what was put back:
+
+| | share of flat blocks | 0.4.6 | curve corrected |
+|---|---|---|---|
+| JFK, 64-95 | 44% | 206% | 104% |
+| JFK, 96-127 | 52% | 88% | 95% |
+| JFK, 128-159 | 4% | 80% | 95% |
+| Charade, 64-127 | 79% | 103% | 106% |
+| Charade, 128-191 | 18% | 107% | 105% |
+| Charade, 192-255 | 2% | 119% | 113% |
+| Night of the Living Dead, 64-127 | 31% | 110% | 98% |
+
+Charade's darkest areas are the one step back.
+
+Ten excerpts of 449 to 1,200 frames from ten videos, nine in 1080p and one in 4K
+HDR10, were given grain three ways on the same encode. They were measured on every
+fourth frame, without the frames calibration reads. The error is the rms, over scenes
+and bands of 64 luma levels weighted by their flat blocks, of the log of the grain
+added over the grain lost:
+
+| | mean error | the 4K HDR10 excerpt |
+|---|---|---|
+| SvtFgEssential 1.0.0, a factor per scene | 0.114 | 0.419 |
+| SvtFgEssential 1.1.0, a factor per scene | 0.105 | 0.339 |
+| SvtFgEssential 1.1.0, and the curve corrected | 0.071 | 0.106 |
+
+Eight came out better than with 1.0.0 and a factor per scene, two worse (0.029, then
+0.043; 0.072, then 0.091). With the wider bins and no scaling the nine 1080p excerpts
+had a smaller error, 0.059 on average against 0.067 now, and the 4K one a much larger,
+0.246. An excerpt gives calibration a few dozen frames at most, and a finer correction
+follows their chance more closely; whole films, below, came out better with it.
+
+What is left is mostly in brightnesses few flat blocks have. In the 4K excerpt, areas
+at 704-735 got 3.5 times the grain they lost (0.27, rms, 10-bit), in 0.2% of the
+scene's flat blocks, of which calibration had seen two. Both are less than one 10-bit
+level, so it was left alone.
+
+Two whole films, 87 and 109 minutes in 1080p, were then given new grain with
+`regrain` and measured the same way on 699 windows of 4 frames each, none of them
+calibration's. Here 0.4.6 is 1.0.0 with a factor per scene:
+
+| | black and white, 0.4.6 | now | colour, 0.4.6 | now |
+|---|---|---|---|---|
+| mean error | 0.557 | 0.237 | 0.175 | 0.085 |
+| added against lost, darkest band (luma 64-127) | x1.61 | x1.07 | x1.04 | x1.02 |
+| added against lost, luma 192-255 | x0.83 | x0.98 | x0.94 | x1.01 |
+| a scene's luma as a whole, spread | 0.187 | 0.085 | 0.266 | 0.131 |
+
+With the wider bins and no scaling the mean errors were 0.249 and 0.087.
+
+The spread is the rms over scenes of the log of added over lost. The black-and-white
+film's error is the larger because more than half of its flat blocks are near black
+and lost little grain (1.4, 10-bit), where a small difference is a large ratio.
+
+Chroma keeps its one factor per scene and plane: correcting it by luma's brightness
+helped some excerpts and hurt others.
 
 **What it guards against.**
 
@@ -514,14 +590,19 @@ with `flags=bicubic:param0=1/3:param1=1/3` stands in for it. On Film G (2160p
 10-bit HEVC) that gave the same 83 cuts as Av1an; unshrunk, it missed two.
 Without av-scenechange, regrain falls back to Av1an's detection.
 
-**What made the grain.** The attachment also names the method: `svtfg` and the
-Essential commit (`pipeline.grain_method`). `regrain` leaves an encode whose grain
-the current method made, read from the attachment alone at the head of the file,
-so a library-wide regrain of several days, stopped, starts again where it was,
-and files `run` encoded since are left alone; a new Essential pin makes every
-encode due again. It is kept in the file rather than in the ledger, whose older
-versions dropped an entry with a field they did not know (and so, saving, lost
-it); the ledger now leaves such fields out instead.
+**What made the grain.** The attachment also names the method: `svtfg`, the
+Essential commit, `lag1` with lag-1 texture, and a revision of the code around the
+estimate, as in `svtfg 2a341eb3ac21 lag1 r1` (`pipeline.grain_method`). `regrain`
+leaves an encode whose grain the current method made, read from the attachment alone
+at the head of the file, so a library-wide regrain of several days, stopped, starts
+again where it was, and files `run` encoded since are left alone. A new Essential
+pin makes every encode due again, and so does a new revision
+(`pipeline.GRAIN_REVISION`). The revision is raised by hand, for a change to
+calibration, texture or seeds that is worth a library's regrain: without it the
+correction at each brightness would have left 0.4.6's encodes alone, since
+calibration's code was not part of the name. The method is kept in the file rather
+than in the ledger, whose older versions dropped an entry with a field they did not
+know (and so, saving, lost it); the ledger now leaves such fields out instead.
 
 **How the encode was made.** The same attachment keeps notes that decide nothing
 (`pipeline.film_notes`): the autotranscode version and date, SVT-AV1's version,
@@ -541,6 +622,18 @@ the file it came from (size, time, track), the estimate's finished parts, and
 the staged source.
 
 ### Speed on the RK3588
+
+The estimate's speeds here are SvtFgEssential 1.0.0's. 1.1.0 takes about half the
+CPU time on x86 (see [Why SvtFgEssential is pinned](#why-svtfgessential-is-pinned)).
+Here the gain depends on the video. On the four public-domain excerpts, one run each,
+four processes, decoding included:
+
+| excerpt | 1.0.0, frames/s | 1.1.0 |
+|---|---|---|
+| Night of the Living Dead, 1080p H.264 | 84 | 130 |
+| Charade, 4K HEVC 10-bit | 14 | 20 |
+| JFK at Rice, 720p FFV1 4:2:2 10-bit | 40 | 48 |
+| Apollo 11, 720p MPEG-2 4:2:2 | 43 | 37 |
 
 **The estimate.** SvtFgEssential's automatic analysis is single-threaded: 20
 frames/s for 1080p on one Cortex-A76, 25 for 8-bit input, decoding included, so
@@ -641,7 +734,9 @@ source.mkv
    │
    ├── grav1synth apply -g grain.tbl ... write grain into the bitstream
    │      └── calibrate ................ measure windows of every scene against the
-   │                                     source, rescale each scene, rewrite
+   │                                     source; lag-1 texture and seeds; rescale
+   │                                     each scene, luma also at each brightness;
+   │                                     rewrite
    │
    └── ffmpeg mux ...................... + audio, subtitles, chapters, metadata
           ├── mkvpropedit .............. the scene cuts, kept in the file
@@ -1327,8 +1422,11 @@ and does the rest, with the same text on the page.
 `autotranscode update` queues a newer release, or installs it straight away when nothing
 is running; `--check` only says whether there is one (exit code 1 when there is). A
 checkout with changes of its own is left alone. jellyfin-ffmpeg and mkvmerge come from
-the system's package manager, not from `update`. In Docker, update the checkout and
-rebuild the image.
+the system's package manager, not from `update`. In Docker, run
+`git pull` in the checkout and then `docker compose pull`, with `AUTOTRANSCODE_VERSION`
+in `.env` changed or emptied if it names a release, or `docker compose build` if you
+build the image yourself (`compose.build.yaml`). A container that is running keeps the old image until
+you stop it and run it again.
 
 `update` writes `update.queued` into the work directory and nothing else. `run`
 notes the videos that already had work under way when it began, which go first.
@@ -1357,6 +1455,41 @@ RK3588, where 4.1 and 4.2 added NEON kernels.
 defaults. 4.3.1, the pin now, is a speed release: at these settings on the RK3588
 it writes the same bitstream as 4.3.0, byte for byte (three 1080p excerpts and a
 4K HDR10 clip), 2-6% faster, most at 4K.
+
+### Why SvtFgEssential is pinned
+
+Its analysis decides how strong the grain is at each brightness, and a release can
+change that. 1.1.0, the pin now, reworked it around scene cuts, fast motion, flashes
+and black bars, so it was compared with 1.0.0 on 16 excerpts of 600 to 1,200 frames
+from ten videos, nine in 1080p and one in 4K HDR10. Each went through the estimate
+and the calibration of 0.4.6 (a factor per scene, the curve not corrected), with both releases on the same encode:
+
+| | 1.0.0 | 1.1.0 |
+|---|---|---|
+| CPU time a frame, 1080p | 13-19 ms | 5-11 ms |
+| CPU time a frame, 4K | 68 ms | 37 ms |
+| strength against the source's across brightness, mean error | 0.086 | 0.071 |
+| strength against the source's from frame to frame, spread | 0.191 | 0.192 |
+
+The CPU times are the estimator's alone, on a Core Ultra 7 258V that was also
+encoding. The error is the rms, over five bands of luma weighted by their flat
+pixels, of the log of the grain added over the grain the encode lost; the spread is
+the standard deviation of the same log over frames.
+
+The error fell in ten excerpts, rose in four and stayed in two. Most of the gain is
+one black-and-white film, whose shadows had 32% and 48% too much grain in two
+excerpts and now have 4% and 23%. Without it the mean error is 0.065 and 0.070: no
+real difference. The worst step back was an excerpt whose darkest flat areas went
+from 4% too much grain to 26%. In the two frames compared by eye that could not be
+seen at normal brightness, and only just at four times it.
+
+What the parts rely on still holds: over 752 frames with seven scenes, parts joined
+differed from one pass in 13 frames, by 0.03% of luma's strength on average over
+all of them.
+
+A new pin makes every encode due again for `regrain`. This one alone would be no
+reason to run it, but the correction at each brightness came with it, and that is
+(see "Strength by brightness" under [Grain texture](#grain-texture)).
 
 ### Why grav1synth is patched
 
@@ -1647,3 +1780,23 @@ On an RK3588, `compose.rk3588.yaml` passes the video engine through, for
 hides, so that `machine.profile = "auto"` finds `rk3588`. A container on Linux is
 an ordinary process with its own view of the system, not a VM, so encoding in it
 should run at native speed.
+
+### The images on Docker Hub
+
+`urostor/autotranscode` has a tag for each release, `X.Y.Z`, and `latest` for the newest.
+`edge`, when there is one, is a trial build from before a release. Each is one name for
+two images, and Docker takes the one for the machine: `X.Y.Z-amd64` and `X.Y.Z-arm64`.
+
+`scripts/docker-publish.sh` makes them, once the release is tagged. Both architectures
+are built on a machine of their own, as emulating one takes hours:
+
+```bash
+git fetch --tags && git switch --detach vX.Y.Z
+scripts/docker-publish.sh build X.Y.Z     # on each of the two: build, run doctor
+scripts/docker-publish.sh push X.Y.Z      # on each of the two: upload (docker login first)
+scripts/docker-publish.sh join X.Y.Z      # once: make X.Y.Z, and move latest to it
+```
+
+Distributing the image means distributing the tools in it. Their licences, where their
+source is, and the script and patch they were built with are in
+`/usr/share/doc/autotranscode`, which `scripts/image-licenses.sh` fills during the build.

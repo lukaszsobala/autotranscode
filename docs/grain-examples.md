@@ -24,7 +24,7 @@ was put back to hide.
 ![Night of the Living Dead: an eye and cheek in the source, the AV1 encode without grain, and as played](grain-notld.png)
 
 *Without the grain the skin goes smooth. In this crop the grain put back is
-stronger than what was lost (124%); over the excerpt it is 102%.*
+stronger than what was lost (121%); over the excerpt it is 102%.*
 
 **Apollo 11** (NASA, 1969), 87 seconds of 16mm landing footage, a 720p MPEG-2
 transfer at 50 Mbps. 83% smaller; fine texture 80% without the grain; grain put
@@ -37,7 +37,7 @@ grain brings back the fine speckle on the surface.*
 
 **John F. Kennedy at Rice University** (NASA, 1962), one minute of 16mm colour
 film, a 720p ProRes 422 transfer. Fine texture 81% without the grain; grain put
-back 97%. The AV1 file is 98% smaller, which says more about ProRes, an editing
+back 96%. The AV1 file is 98% smaller, which says more about ProRes, an editing
 format, than about AV1.
 
 ![John F. Kennedy at Rice University: the source, the AV1 encode without grain, and as played](grain-jfk.png)
@@ -45,7 +45,7 @@ format, than about AV1.
 *Subtle again: the encode without grain is slightly softer on the face and hair.*
 
 **Charade** (1963, public domain in the US), one minute of the 4K disc (HEVC,
-96 Mbps). 30% smaller; fine texture 83% without the grain; grain put back 105%.
+96 Mbps). 30% smaller; fine texture 83% without the grain; grain put back 106%.
 Its grain is expensive to encode: with the smoothing off
 (`grain.denoise_before_encode = false`) the encode was heading for 8% smaller,
 below the 10% a video must save, and autotranscode left the file alone.
@@ -64,27 +64,29 @@ as played minus the encode without grain: exactly what the player adds.
 
 ![Night of the Living Dead: the grain the encode lost next to the synthetic grain, amplified](grain-only-notld.png)
 
-*Night of the Living Dead: stronger than what was lost in this crop (2.7 against
+*Night of the Living Dead: stronger than what was lost in this crop (2.6 against
 2.2, RMS in 8-bit levels), and finer than the film's own grain, which is
 softer and clumpier.*
 
 ![Apollo 11: the grain the encode lost next to the synthetic grain, amplified](grain-only-apollo11.png)
 
-*Apollo 11: weaker than what was lost in this crop (3.3 against 3.8; 94% over the
+*Apollo 11: weaker than what was lost in this crop (3.2 against 3.8; 94% over the
 excerpt). The left side is not all film grain: it also holds the MPEG-2
 transfer's own noise, sharper and more speckled.*
 
 ![John F. Kennedy at Rice University: the grain the encode lost next to the synthetic grain, amplified](grain-only-jfk.png)
 
-*JFK: weaker in this crop (1.7 against 2.2; 97% over the excerpt), and finer
-than the film's grain. The crop is face, hair and crowd rather than flat areas,
+*JFK: weaker in this crop (1.9 against 2.2; 96% over the excerpt), and finer
+than the film's grain. In the dark hair, where the film has little grain, there is
+little on the right too. The crop is face, hair and crowd rather than flat areas,
 so the left side holds some picture detail as well.*
 
 ![Charade: the grain the encode lost next to the synthetic grain, amplified](grain-only-charade.png)
 
-*Charade: the same strength (2.5 against 2.5), finer again, and with faint
-diagonal lines (see below). The left side also holds some of the dial's edges,
-where the encode differs from the source in more than grain.*
+*Charade: slightly weaker in this crop (2.3 against 2.5; 106% over the excerpt),
+finer again, and with faint diagonal lines (see below). The left side also holds
+some of the dial's edges, where the encode differs from the source in more than
+grain.*
 
 ## What AV1 grain cannot do
 
@@ -99,10 +101,10 @@ where the encode differs from the source in more than grain.*
   only with longer filters, and the longer the filter, the plainer the repeats:
   blotches, arcs, swirls. autotranscode stops before they show, so where the source's
   grain is coarse, the grain put back is finer.
-- **Its strength is matched scene by scene, not by brightness.** AV1 lets grain
-  vary with brightness, and the estimate of the source's grain sets that curve;
-  calibration only scales it. In Charade the result is about right in the darkest
-  areas and a fifth too strong in lighter ones.
+- **Its strength is matched on a few frames of each scene.** AV1 lets grain vary
+  with brightness, and autotranscode matches that too, but only in flat areas of the
+  frames it measures. A brightness that is rare there can get somewhat too much or
+  too little.
 - **The player has to draw it**, as above. A player that does not shows the
   smoother encode.
 

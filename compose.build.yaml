@@ -1,0 +1,19 @@
+# To build the image from this checkout instead of downloading it. In .env, use one
+# of the COMPOSE_FILE lines that end in this file, such as:
+#
+#   COMPOSE_FILE=compose.yaml:compose.build.yaml
+#   COMPOSE_FILE=compose.yaml:compose.vaapi.yaml:compose.build.yaml
+#
+# then `docker compose build`, and again after each `git pull`. It can take tens of
+# minutes.
+#
+# The image is named apart from Docker Hub's and never pulled. Named
+# urostor/autotranscode:latest, a build would be replaced by the published image the
+# next time Compose pulled `latest`, which it does even when a copy is there.
+
+services:
+  autotranscode:
+    image: autotranscode:local
+    build: .
+    # Built when it is missing, never downloaded.
+    pull_policy: never
