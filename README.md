@@ -154,12 +154,15 @@ Leave `paths` as it is. To decode on hardware, remove the `#` from the `COMPOSE_
 line for your machine in `.env`.
 
 To update, `git pull` and `docker compose pull`. If `AUTOTRANSCODE_VERSION` in `.env`
-names a release, change it or empty it first: Compose keeps to it.
+names a release, change it or empty it first: Compose keeps to it. A container that
+is running keeps the old image: `docker stop transcode`, then start it as above, and
+it resumes with the new one.
 
-To build the image yourself, add `:compose.build.yaml` at the end of the `COMPOSE_FILE`
-line in `.env`, and run `docker compose build` in place of `docker compose pull`, again
-after each `git pull`. It can take tens of minutes. The image is then
-`autotranscode:local`, which Compose never replaces with Docker Hub's.
+To build the image yourself, remove the `#` from the `COMPOSE_FILE` line in `.env` that
+ends in `compose.build.yaml` for your machine, and run `docker compose build` in place
+of `docker compose pull`, again after each `git pull`. It can take tens of minutes.
+The image is then `autotranscode:local`, which Compose never replaces with Docker
+Hub's.
 
 ## Hardware decoding
 
