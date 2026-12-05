@@ -284,14 +284,15 @@ MIN_PIXELS = 16 * BLOCK * BLOCK
 # film's offsets no longer reach it: a 4K web release's Cr read 0.64 with them,
 # 0.44 without.
 LEAST_CHROMA = 0.5
-# Luma's grain is also summed by brightness, in bins of 32 (10-bit), to correct the
+# Luma's grain is also summed by brightness, in bins of 16 (10-bit), to correct the
 # estimate's curve and not just its level (Sums.shape). A bin takes in its
 # neighbours by a Gaussian of SHAPE_WIDTH, and SHAPE_PRIOR blocks' worth of "as it
-# is", so that a few blocks bend nothing much. Halving or tripling the width, or a
-# prior of 16 to 256, did about as well on frames calibration had not measured.
-LUMA_BINS = 32
+# is", so that a few blocks bend nothing much. Grain can rise steeply just above
+# black: with bins and a width of 32, near-black blocks that had lost hardly any
+# pulled down the grainy ones beside them. A prior of 32 to 128 did about as well.
+LUMA_BINS = 64
 BIN_CENTRES = (np.arange(LUMA_BINS) + 0.5) * 1024 / LUMA_BINS
-SHAPE_WIDTH = 32.0
+SHAPE_WIDTH = 16.0
 SHAPE_PRIOR = 64
 SHAPE_LIMIT = 3.0       # at most this much up or down from the single factor
 MOST_LUMA_POINTS = 14   # AV1's limit
@@ -363,16 +364,26 @@ class Sums:
 
     def shape(self, around: np.ndarray | None = None) -> np.ndarray:
         """How much more to scale luma's synthetic grain at each brightness, a factor
-        per bin, so that it matches the lost grain there and not only over all.
+        per bin, so that it matches the lost grain there and, all told, as well:
+        smoothing over brightness alone would add less than was lost, or more.
         Bins with little measured stay near `around` (no change, without it)."""
         start = np.ones(LUMA_BINS) if around is None else around
         lost, pixels, added, added_pixels = self.by_level
         seen = (pixels > 0) & (added_pixels > 0) & (added > 0)
-        ratio = np.ones(LUMA_BINS)
-        ratio[seen] = (lost[seen] / pixels[seen]) / (added[seen] / added_pixels[seen])
-        ratio = np.clip(ratio / start ** 2, SHAPE_LIMIT ** -2, SHAPE_LIMIT ** 2)
+        if not seen.any():
+            return start.copy()
         blocks = np.where(seen, pixels / BLOCK ** 2, 0.0)
+        drawn = np.zeros(LUMA_BINS)         # energy a block, with `around` applied
+        drawn[seen] = added[seen] / added_pixels[seen] * start[seen] ** 2
+        ratio = np.ones(LUMA_BINS)
+        ratio[seen] = lost[seen] / pixels[seen] / drawn[seen]
+        ratio = np.clip(ratio, SHAPE_LIMIT ** -2, SHAPE_LIMIT ** 2)
         power = (_NEARBY @ (blocks * ratio) + SHAPE_PRIOR) / (_NEARBY @ blocks + SHAPE_PRIOR)
+        # The total again, with the same prior. Against the limited ratios: one bin
+        # past the limit must not raise or lower all the others in its stead.
+        energy = blocks * drawn
+        spare = SHAPE_PRIOR * energy.sum() / blocks.sum()
+        power *= ((energy * ratio).sum() + spare) / ((energy * power).sum() + spare)
         return np.clip(start * np.sqrt(power), 1 / SHAPE_LIMIT, SHAPE_LIMIT)
 
 

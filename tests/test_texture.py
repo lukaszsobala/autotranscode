@@ -461,6 +461,36 @@ class TestShapeByBrightness(unittest.TestCase):
         scene = self.sums({100: (8.0, 8.0, 50_000)}).shape(film)
         self.assertAlmostEqual(self.at(scene, 100), 1.0, places=2)
 
+    def test_near_black_without_grain_leaves_the_grainy_levels_beside_it(self):
+        # JFK at Rice: almost half its flat blocks lie just above black and lost next
+        # to nothing, and the grain is all in the levels right above them. Smoothed
+        # over both, the correction took a tenth of the grain away.
+        levels = {80: (3.5, 14.0, 9000), 112: (49.0, 40.0, 10_000), 144: (72.0, 56.0, 800)}
+        shape = self.sums(levels).shape()
+        got = sum(added * blocks * self.at(shape, at) ** 2
+                  for at, (_, added, blocks) in levels.items())
+        want = sum(lost * blocks for lost, _, blocks in levels.values())
+        self.assertAlmostEqual((got / want) ** 0.5, 1.0, delta=0.01)
+        for at, (lost, added, _) in levels.items():
+            self.assertAlmostEqual(self.at(shape, at) * (added / lost) ** 0.5, 1.0, delta=0.3)
+        self.assertAlmostEqual(self.at(shape, 112) * (40 / 49) ** 0.5, 1.0, delta=0.03)
+
+    def test_the_total_is_matched_to_what_the_scene_lost(self):
+        film = self.sums({100: (4.0, 8.0, 50_000)}).shape()
+        levels = {72: (2.0, 9.0, 3000), 88: (30.0, 20.0, 3000), 104: (12.0, 25.0, 3000)}
+        shape = self.sums(levels).shape(film)
+        got = sum(added * self.at(shape, at) ** 2 for at, (_, added, _) in levels.items())
+        self.assertAlmostEqual((got / 44.0) ** 0.5, 1.0, delta=0.02)
+
+    def test_a_few_blocks_do_not_move_the_total(self):
+        shape = self.sums({100: (40.0, 8.0, 2)}).shape()
+        self.assertLess(abs(self.at(shape, 900) - 1), 0.1)
+
+    def test_a_bin_past_the_limit_does_not_raise_the_others(self):
+        shape = self.sums({100: (900.0, 1.0, 5000), 600: (16.0, 16.0, 50_000)}).shape()
+        self.assertAlmostEqual(self.at(shape, 100), texture.SHAPE_LIMIT, delta=0.05)
+        self.assertAlmostEqual(self.at(shape, 600), 1.0, delta=0.02)
+
     def test_grain_drawn_as_nothing_does_not_run_away(self):
         shape = self.sums({100: (4.0, 1e-6, 50_000), 300: (4.0, 0.0, 50_000)}).shape()
         self.assertLessEqual(shape.max(), texture.SHAPE_LIMIT)
@@ -474,7 +504,8 @@ class TestShapeByBrightness(unittest.TestCase):
         half = np.full((32, 32), 512.0, np.float32)
         blocks = [(y, x) for y in (0, 32) for x in (0, 32)]
         lost = texture.frame_sums([grainy, half, half], [base, half, half], None, blocks)
-        self.assertEqual(sorted(np.flatnonzero(lost.by_level[1])), [100 // 32, 600 // 32])
+        self.assertEqual(sorted(np.flatnonzero(lost.by_level[1])), 
+                         [at * texture.LUMA_BINS // 1024 for at in (100, 600)])
         self.assertAlmostEqual(lost.by_level[0].sum(), lost.lost[0], delta=1)
         self.assertEqual(lost.by_level[1].sum(), lost.count[0])
         self.assertEqual(lost.by_level[2:].sum(), 0)
@@ -577,8 +608,9 @@ class TestLag1Calibration(unittest.TestCase):
         lost = {0: self.sums(8, 8.0, 0.0, 0.3)}
         added = {0: self.sums(8, 0.0, 8.0, 0.0)}
         pixels = 5000 * texture.BLOCK ** 2
-        lost[0].by_level[0:2, 3] = (4.0 * pixels, pixels)
-        added[0].by_level[2:4, 3] = (8.0 * pixels, pixels)
+        shadows = 112 * texture.LUMA_BINS // 1024       # 28 in 8 bits
+        lost[0].by_level[0:2, shadows] = (4.0 * pixels, pixels)
+        added[0].by_level[2:4, shadows] = (8.0 * pixels, pixels)
         _, written, notes, _ = self.run_lag1(lost, added)
         first = grain.parse_entries(written["grain_uncalibrated.tbl"])
         final = grain.parse_entries(written["grain.tbl"])
