@@ -413,21 +413,40 @@ measured and drawn correlations go into the file's notes with the factors.
 
 Over the four public-domain excerpts in
 [docs/grain-examples.md](docs/grain-examples.md), measured on every 48th frame of
-the finished files, the grain put back in flat areas was 102% (Night of the
-Living Dead), 94% (Apollo 11), 97% (JFK) and 105% (Charade) of the grain lost.
-Those files were made when calibration scaled the estimate's brightness curve but
-never reshaped it, and on Charade it showed: 103% in the darkest flat areas (10-bit
-luma 64-127, 79% of what was measured), 107% at 128-191 and 119% at 192-255.
+the finished files, the grain put back in flat areas is 102% (Night of the
+Living Dead), 94% (Apollo 11), 96% (JFK) and 106% (Charade) of the grain lost. With
+0.4.6, which scaled the estimate's brightness curve but never reshaped it, the totals
+were much the same (102, 94, 97 and 105%), but not the strength at each brightness:
+JFK's flat areas just above black (10-bit luma 64-95, 44% of what was measured) had
+twice the grain they lost, 206%, and the grainier ones at 96-127 had 88%.
 
 **Strength by brightness.** So luma's curve is now corrected at each brightness too
 (`texture.Sums.shape`, `texture.bent`). The same flat blocks, lost and added grain
-alike, are also summed by the block's mean in the encode, in 32 bins over the 10-bit
+alike, are also summed by the block's mean in the encode, in 64 bins over the 10-bit
 range. Once the scene's factor is taken out, what is left of lost over added in each
 bin bends the curve there: first for the whole video, then for each scene around the
-video's shape. A bin shares its neighbours' blocks (a Gaussian of 32 levels) and
+video's shape. A bin shares its neighbours' blocks (a Gaussian of 16 levels) and
 carries 64 blocks' worth of "leave it as it is", so a handful of blocks bends nothing
-much, and no bin moves more than three times up or down. The curve gets a point at
-every bin centre, and the points it misses least are dropped until AV1's 14 are left.
+much, and no bin moves more than three times up or down. The bent curve is then
+scaled so that, over all, it adds what was lost. It gets a point at every bin centre,
+and the points it misses least are dropped until AV1's 14 are left.
+
+The bins' width and the last scaling matter where grain rises steeply, as it does in
+JFK just above black. With 32 bins, a Gaussian of 32 levels and no scaling, the many
+near-black blocks, which had lost hardly any grain, pulled the grainy levels beside
+them down, and the total fell to 86%. Now, by luma band, what was put back:
+
+| | share of flat blocks | 0.4.6 | curve corrected |
+|---|---|---|---|
+| JFK, 64-95 | 44% | 206% | 104% |
+| JFK, 96-127 | 52% | 88% | 95% |
+| JFK, 128-159 | 4% | 80% | 95% |
+| Charade, 64-127 | 79% | 103% | 106% |
+| Charade, 128-191 | 18% | 107% | 105% |
+| Charade, 192-255 | 2% | 119% | 113% |
+| Night of the Living Dead, 64-127 | 31% | 110% | 98% |
+
+Charade's darkest areas are the one step back.
 
 Ten excerpts of 449 to 1,200 frames from ten videos, nine in 1080p and one in 4K
 HDR10, were given grain three ways on the same encode. They were measured on every
@@ -439,13 +458,18 @@ added over the grain lost:
 |---|---|---|
 | SvtFgEssential 1.0.0, a factor per scene | 0.114 | 0.419 |
 | SvtFgEssential 1.1.0, a factor per scene | 0.105 | 0.339 |
-| SvtFgEssential 1.1.0, and the curve corrected | 0.078 | 0.246 |
+| SvtFgEssential 1.1.0, and the curve corrected | 0.071 | 0.106 |
 
-Nine came out better than with 1.0.0 and a factor per scene, one slightly worse
-(0.072, then 0.083). What is left is mostly in brightnesses few flat blocks have. In
-the 4K excerpt, areas at 704-735 got 3.5 times the grain they lost: 0.92 against 0.27
-(rms, 10-bit), in 0.2% of the scene's flat blocks, of which calibration had seen two.
-Both are less than one 10-bit level, so it was left alone.
+Eight came out better than with 1.0.0 and a factor per scene, two worse (0.029, then
+0.043; 0.072, then 0.091). With the wider bins and no scaling the nine 1080p excerpts
+had a smaller error, 0.059 on average against 0.067 now, and the 4K one a much larger,
+0.246. An excerpt gives calibration a few dozen frames at most, and a finer correction
+follows their chance more closely; whole films, below, came out better with it.
+
+What is left is mostly in brightnesses few flat blocks have. In the 4K excerpt, areas
+at 704-735 got 3.5 times the grain they lost (0.27, rms, 10-bit), in 0.2% of the
+scene's flat blocks, of which calibration had seen two. Both are less than one 10-bit
+level, so it was left alone.
 
 Two whole films, 87 and 109 minutes in 1080p, were then given new grain with
 `regrain` and measured the same way on 699 windows of 4 frames each, none of them
@@ -453,10 +477,12 @@ calibration's. Here 0.4.6 is 1.0.0 with a factor per scene:
 
 | | black and white, 0.4.6 | now | colour, 0.4.6 | now |
 |---|---|---|---|---|
-| mean error | 0.557 | 0.249 | 0.175 | 0.087 |
-| added against lost, darkest band (luma 64-127) | x1.61 | x1.02 | x1.04 | x1.00 |
-| added against lost, luma 192-255 | x0.83 | x0.96 | x0.94 | x1.01 |
-| a scene's luma as a whole, spread | 0.187 | 0.082 | 0.266 | 0.133 |
+| mean error | 0.557 | 0.237 | 0.175 | 0.085 |
+| added against lost, darkest band (luma 64-127) | x1.61 | x1.07 | x1.04 | x1.02 |
+| added against lost, luma 192-255 | x0.83 | x0.98 | x0.94 | x1.01 |
+| a scene's luma as a whole, spread | 0.187 | 0.085 | 0.266 | 0.131 |
+
+With the wider bins and no scaling the mean errors were 0.249 and 0.087.
 
 The spread is the rms over scenes of the log of added over lost. The black-and-white
 film's error is the larger because more than half of its flat blocks are near black
