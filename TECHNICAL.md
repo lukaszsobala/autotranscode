@@ -1423,8 +1423,9 @@ and does the rest, with the same text on the page.
 is running; `--check` only says whether there is one (exit code 1 when there is). A
 checkout with changes of its own is left alone. jellyfin-ffmpeg and mkvmerge come from
 the system's package manager, not from `update`. In Docker, run
-`git pull` in the checkout and then `docker compose pull`, or `docker compose build` if
-you build the image yourself. A container that is running keeps the old image until
+`git pull` in the checkout and then `docker compose pull`, with `AUTOTRANSCODE_VERSION`
+in `.env` changed or emptied if it names a release, or `docker compose build` if you
+build the image yourself (`compose.build.yaml`). A container that is running keeps the old image until
 you stop it and run it again.
 
 `update` writes `update.queued` into the work directory and nothing else. `run`

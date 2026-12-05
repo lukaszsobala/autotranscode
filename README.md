@@ -153,8 +153,13 @@ directory = "/staging"
 Leave `paths` as it is. To decode on hardware, remove the `#` from the `COMPOSE_FILE`
 line for your machine in `.env`.
 
-To build the image yourself, run `docker compose build` in place of
-`docker compose pull`. It can take tens of minutes.
+To update, `git pull` and `docker compose pull`. If `AUTOTRANSCODE_VERSION` in `.env`
+names a release, change it or empty it first: Compose keeps to it.
+
+To build the image yourself, add `:compose.build.yaml` at the end of the `COMPOSE_FILE`
+line in `.env`, and run `docker compose build` in place of `docker compose pull`, again
+after each `git pull`. It can take tens of minutes. The image is then
+`autotranscode:local`, which Compose never replaces with Docker Hub's.
 
 ## Hardware decoding
 

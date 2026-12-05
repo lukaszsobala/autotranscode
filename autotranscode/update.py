@@ -346,7 +346,9 @@ def main(
     root = root or checkout()
     if root is None:
         print("This autotranscode is not a git checkout, so it cannot update itself.\n"
-              "In Docker: `git pull` in the checkout on the host, then `docker compose pull`.")
+              "In Docker: `git pull` in the checkout on the host, then `docker compose pull`\n"
+              "(if AUTOTRANSCODE_VERSION in .env names a release, change or empty it first),\n"
+              "or `docker compose build` if you build the image yourself.")
         return 1
     try:
         found = find(root, chain)

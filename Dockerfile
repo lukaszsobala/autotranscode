@@ -2,7 +2,7 @@
 # Apple silicon Macs (whose Docker runs an arm64 Linux VM). See "Docker" in the README.
 # scripts/docker-publish.sh builds the images on Docker Hub from this.
 #
-#   docker compose build
+#   docker compose build      # with compose.build.yaml in COMPOSE_FILE, as it says
 #   docker compose run --rm autotranscode doctor
 #
 # The tools are built by scripts/bootstrap.sh, stage by stage, so the image and
