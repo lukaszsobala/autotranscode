@@ -164,6 +164,10 @@ of `docker compose pull`, again after each `git pull`. It can take tens of minut
 The image is then `autotranscode:local`, which Compose never replaces with Docker
 Hub's.
 
+An `.env` copied before 0.4.7 has no such line, and `git pull` does not change it:
+copy the line from `.env.example` into your `.env` and leave the rest as it is.
+Without it, `docker compose build` builds nothing.
+
 ## Hardware decoding
 
 The encode always runs on the CPU. The analysis around it decodes H.264, HEVC and AV1
