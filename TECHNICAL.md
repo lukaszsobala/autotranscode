@@ -280,9 +280,18 @@ the whole excerpt (JFK's, on 28 frames, 17% weak). When the keyframes cannot fil
 the budget, each keyframe's window runs to the next keyframe instead, measuring
 every k-th frame with k set to fill it, so each stretch is decoded once. A video
 whose keyframes fill the budget, about a thousand of them at 1080p and fewer
-above, keeps the short windows. One with fewer is measured the long way too, which
-decodes most of it and takes about four times as long at 1080p (see "Vulkan on
-Intel" under [Hardware](#hardware-the-encode-in-software-decoding-where-it-is-exact)).
+above, keeps the short windows. One with fewer, which is most of Av1an's 1080p
+encodes, is measured the long way too. That decodes most of the video, and the
+encode in both passes, so it takes about three times as long at 1080p.
+
+Longer windows just after each keyframe were tried in place of the long way, since
+they decode far less: windows of up to 16 frames, as many as filled the budget. On
+Film A (Core Ultra 7 258V, Vulkan decoding) they took calibration from 14 minutes
+to 5.6, and its factor for the whole video stayed x1.01. But on 699 held-out
+windows, each scene's grain against the source's spread twice as far (0.247
+against 0.128, rms of the log), and the error by scene and brightness rose from
+0.097 to 0.140. Frames just after a keyframe, which Av1an puts at scene cuts, do
+not stand for the rest of the scene.
 
 ### Grain texture
 
@@ -371,7 +380,8 @@ variety, but its bottom showed: on Night of the Living Dead the frame that drew
 rank 1,001 had rows of diagonal strokes, rank 148 none. The order is keyed by the scene's
 first frame, so a resumed run or `regrain` draws the same, and no frame repeats
 the seed before it. The table has a segment per frame, each seed less
-grav1synth's 10956, so the stream carries exactly those seeds.
+grav1synth's 10956, so the stream carries exactly those seeds (with the patched
+grav1synth: see [Why grav1synth is patched](#why-grav1synth-is-patched)).
 
 The pool still draws chance shapes. In a 240-pixel crop of Charade, frame 1300's
 seed (rank 32) shows faint diagonal lines that the pool's best does not, yet it
@@ -384,6 +394,30 @@ it; a new seed every frame keeps any one shape to a single frame.
 Chroma gets lag 1 too, from its own measured correlation, drawn independently of
 luma (the estimate's coupling term was fitted to its lag-3 luma). Its seeds
 follow from luma's, unscored.
+
+**One curve per scene.** SvtFgEssential estimates again every 11 frames from what
+those frames show, and where a source is starved of bits that can swing far within
+one shot. In a dark shot of Film B, where the source's own encode drops to about a
+fifth of its bits per frame, its luma scaling went from 130 to 12, then to 25,
+with no change of light. The grain drawn followed: 1.3 (10-bit rms) for a second,
+then 2.5 to 3, against a steady 3.3 that the encode lost. So each scene's frames
+now share one set of scaling curves, the median of its frames' curves at every
+brightness (`texture.steady`). Grain belongs to the film and the brightness, not
+to the moment, and the curve still follows brightness, so a lamp lit in the frame
+still gets its own grain. A running median over a second either way was tried:
+it kept a short dip and moved a real step early. On a 108-second excerpt of
+Film B (2,593 frames, six scenes) the grain drawn now differs from what the encode
+lost by 0.096 on average (log ratio, frame by frame), where it differed by 0.127,
+and in 23 frames by more than x1.5, where it did in 89; no scene came out worse.
+What is left is Av1an's: where it misses a cut, as it did between two dark shots
+of Film B, the two shots share a curve.
+
+Frames the estimate gives no grain keep none when they run for 48 frames or
+more (two seconds at 24 frames/s): titles on black, say. A shorter run inside a
+scene with grain gets the scene's. Within scenes these runs were 13 frames or
+longer, the estimate working every 11 frames whatever the frame rate; a first version
+gave a scene no grain at all when most of its frames had none, which took the
+grain from the last 35 seconds of a 100-second opening that began on titles.
 
 **Strength.** Calibration used to match what a 3x3 median removes, which works
 when the synthetic grain has the source's texture. Lag 1 does not: of the same
@@ -413,8 +447,8 @@ measured and drawn correlations go into the file's notes with the factors.
 
 Over the four public-domain excerpts in
 [docs/grain-examples.md](docs/grain-examples.md), measured on every 48th frame of
-the finished files, the grain put back in flat areas is 102% (Night of the
-Living Dead), 94% (Apollo 11), 96% (JFK) and 106% (Charade) of the grain lost. With
+the finished files, the grain put back in flat areas is 101% (Night of the
+Living Dead), 94% (Apollo 11), 96% (JFK) and 107% (Charade) of the grain lost. With
 0.4.6, which scaled the estimate's brightness curve but never reshaped it, the totals
 were much the same (102, 94, 97 and 105%), but not the strength at each brightness:
 JFK's flat areas just above black (10-bit luma 64-95, 44% of what was measured) had
@@ -436,17 +470,19 @@ JFK just above black. With 32 bins, a Gaussian of 32 levels and no scaling, the 
 near-black blocks, which had lost hardly any grain, pulled the grainy levels beside
 them down, and the total fell to 86%. Now, by luma band, what was put back:
 
-| | share of flat blocks | 0.4.6 | curve corrected |
-|---|---|---|---|
-| JFK, 64-95 | 44% | 206% | 104% |
-| JFK, 96-127 | 52% | 88% | 95% |
-| JFK, 128-159 | 4% | 80% | 95% |
-| Charade, 64-127 | 79% | 103% | 106% |
-| Charade, 128-191 | 18% | 107% | 105% |
-| Charade, 192-255 | 2% | 119% | 113% |
-| Night of the Living Dead, 64-127 | 31% | 110% | 98% |
+| | share of flat blocks | 0.4.6 | curve corrected (0.4.7) | one curve per scene (0.4.8) |
+|---|---|---|---|---|
+| JFK, 64-95 | 44% | 206% | 104% | 109% |
+| JFK, 96-127 | 52% | 88% | 95% | 96% |
+| JFK, 128-159 | 4% | 80% | 95% | 96% |
+| Charade, 64-127 | 79% | 103% | 106% | 106% |
+| Charade, 128-191 | 18% | 107% | 105% | 106% |
+| Charade, 192-255 | 2% | 119% | 113% | 110% |
+| Night of the Living Dead, 64-127 | 31% | 110% | 98% | 98% |
 
-Charade's darkest areas are the one step back.
+Charade's darkest areas are the one step back from 0.4.6. With one curve per scene
+(0.4.8, "One curve per scene" above), JFK's near-black areas, which lose the least
+grain, get a little more.
 
 Ten excerpts of 449 to 1,200 frames from ten videos, nine in 1080p and one in 4K
 HDR10, were given grain three ways on the same encode. They were measured on every
@@ -459,12 +495,17 @@ added over the grain lost:
 | SvtFgEssential 1.0.0, a factor per scene | 0.114 | 0.419 |
 | SvtFgEssential 1.1.0, a factor per scene | 0.105 | 0.339 |
 | SvtFgEssential 1.1.0, and the curve corrected | 0.071 | 0.106 |
+| the same, with one curve per scene (0.4.8) | 0.067 | 0.118 |
 
 Eight came out better than with 1.0.0 and a factor per scene, two worse (0.029, then
 0.043; 0.072, then 0.091). With the wider bins and no scaling the nine 1080p excerpts
 had a smaller error, 0.059 on average against 0.067 now, and the 4K one a much larger,
 0.246. An excerpt gives calibration a few dozen frames at most, and a finer correction
 follows their chance more closely; whole films, below, came out better with it.
+
+With one curve per scene, five excerpts came out better (the largest step 0.103 to
+0.049, in an excerpt of eight scenes), and three worse: the black-and-white film's
+0.103 became 0.154, the 4K one's 0.106 became 0.118, and one 0.055 became 0.066.
 
 What is left is mostly in brightnesses few flat blocks have. In the 4K excerpt, areas
 at 704-735 got 3.5 times the grain they lost (0.27, rms, 10-bit), in 0.2% of the
@@ -473,14 +514,19 @@ level, so it was left alone.
 
 Two whole films, 87 and 109 minutes in 1080p, were then given new grain with
 `regrain` and measured the same way on 699 windows of 4 frames each, none of them
-calibration's. Here 0.4.6 is 1.0.0 with a factor per scene:
+calibration's. Here 0.4.6 is 1.0.0 with a factor per scene, and 0.4.8 adds one
+curve per scene:
 
-| | black and white, 0.4.6 | now | colour, 0.4.6 | now |
-|---|---|---|---|---|
-| mean error | 0.557 | 0.237 | 0.175 | 0.085 |
-| added against lost, darkest band (luma 64-127) | x1.61 | x1.07 | x1.04 | x1.02 |
-| added against lost, luma 192-255 | x0.83 | x0.98 | x0.94 | x1.01 |
-| a scene's luma as a whole, spread | 0.187 | 0.085 | 0.266 | 0.131 |
+| | black and white, 0.4.6 | 0.4.7 | 0.4.8 | colour, 0.4.6 | 0.4.7 | 0.4.8 |
+|---|---|---|---|---|---|---|
+| mean error | 0.557 | 0.237 | 0.256 | 0.175 | 0.085 | 0.097 |
+| added against lost, darkest band (luma 64-127) | x1.61 | x1.07 | x1.12 | x1.04 | x1.02 | x1.02 |
+| added against lost, luma 192-255 | x0.83 | x0.98 | x0.96 | x0.94 | x1.01 | x0.99 |
+| a scene's luma as a whole, spread | 0.187 | 0.085 | 0.086 | 0.266 | 0.131 | 0.128 |
+
+One curve per scene leaves each scene's strength as it was and costs a little at
+each brightness: a frame no longer gets a curve of its own. That is the price of
+grain that does not flicker within a shot.
 
 With the wider bins and no scaling the mean errors were 0.249 and 0.087.
 
@@ -592,7 +638,7 @@ Without av-scenechange, regrain falls back to Av1an's detection.
 
 **What made the grain.** The attachment also names the method: `svtfg`, the
 Essential commit, `lag1` with lag-1 texture, and a revision of the code around the
-estimate, as in `svtfg 2a341eb3ac21 lag1 r1` (`pipeline.grain_method`). `regrain`
+estimate, as in `svtfg 2a341eb3ac21 lag1 r2` (`pipeline.grain_method`). `regrain`
 leaves an encode whose grain the current method made, read from the attachment alone
 at the head of the file, so a library-wide regrain of several days, stopped, starts
 again where it was, and files `run` encoded since are left alone. A new Essential
@@ -1511,8 +1557,26 @@ For a table whose segments are in time order and do not overlap -- at most one
 covers a frame -- the patch searches on from the last one found: 1.5 s, the video
 packets byte for byte the same. Any other table is searched as before.
 
+And it gives every frame in a packet the grain of the packet's timestamp. An
+AV1 packet carries the frame it shows and, before it, frames decoded early and
+shown later (SVT-AV1's alternate references, up to 16 frames ahead), which a
+later packet only points to; their grain is the one written when they were
+decoded. So wherever the table changed, frames shown after the change kept the
+grain from before it: in a dark shot of Film B, single frames got ten times the
+grain of their neighbours, and the strength went on and off. Seeds were off too:
+the packet's segment was used twice and the hidden frame's own not at all, so in
+a 108-second excerpt 1,934 of 2,593 frames carried a seed other than the one
+chosen, and 409 another frame's scaling. The patch looks the grain of a hidden
+frame up where it will be shown: as many frames after the last one shown as its
+order hint is ahead, half a frame in (Matroska rounds timestamps to the
+millisecond, and aiming at the frame's start fell into the one before about half
+the time), at the frame interval measured between frames shown one after the
+other (the stream's frame rate before that). In the same excerpt every frame then
+carries its own seed and scaling.
+
 Upstream has merged the range fix (rust-av/grav1synth#47); the header fix (#44)
-is still open, and neither is released, so the patch stays whole.
+is still open, and neither is released, so the patch stays whole. The
+hidden-frame fix is autotranscode's own.
 
 A grav1synth from plain `cargo install` still works for limited-range sources at
 any other size, but `run` refuses it: it has no `--version`, which the patch adds,

@@ -22,6 +22,7 @@ from __future__ import annotations
 import bisect
 import concurrent.futures
 import functools
+import itertools
 import math
 import os
 import shlex
@@ -133,7 +134,10 @@ def plan_windows(scene_starts: Sequence[int], keyframes: Sequence[int], frames: 
     keyframes was calibrated on 36 frames, and its grain came out 38% strong over
     the whole), each keyframe's window runs to the next keyframe instead, every
     `step`-th frame measured, the step set to fill the budget: each stretch is
-    decoded once."""
+    decoded once. Longer windows just after each keyframe would decode far less,
+    but measure each scene worse: on Film A, windows of 5 frames took calibration
+    from 14 to 5.6 minutes, and doubled the spread of scenes' grain against the
+    source's on held-out windows (0.128 to 0.247)."""
     starts = sorted({s for s in scene_starts if 0 <= s < frames} | {0})
     keys = sorted(k for k in set(keyframes) if 0 <= k < frames)
     spans = []
@@ -170,6 +174,17 @@ def plan_windows(scene_starts: Sequence[int], keyframes: Sequence[int], frames: 
                 total += window.frames
         depth += 1
     return sorted(chosen, key=lambda window: window.start)
+
+
+def describe_windows(windows: Sequence[Window], scenes: int) -> str:
+    """How the windows were laid out, for the log."""
+    where = f"in {len({w.scene for w in windows})} of {scenes} scenes"
+    stepped = [w.step for w in windows if w.step > 1]
+    if stepped:
+        return (f"{len(windows)} windows to the next keyframe, 1 frame in {max(stepped)} "
+                f"measured, {sum(w.frames for w in windows)} frames {where}")
+    return (f"{len(windows)} windows of up to {max((w.frames for w in windows), default=0)} "
+            f"frames {where}")
 
 
 def budget(info: MediaInfo, cfg: Config) -> int:
@@ -706,9 +721,7 @@ def apply_estimate(read: MediaInfo, base: Path, table: Path, scene_starts: Seque
 
     windows = plan_windows(starts, stream.keyframes, len(entries), budget(read, cfg),
                            cfg.grain.calibration_window)
-    log.info("  grain calibration: %d windows of up to %d frames in %d of %d scenes",
-             len(windows), cfg.grain.calibration_window,
-             len({w.scene for w in windows}), len(starts))
+    log.info("  grain calibration: %s", describe_windows(windows, len(starts)))
     # A window per core, each single-threaded (window_command): 0.89 s a window on
     # an RK3588 against 1.09 for four at ffmpeg's default threads. Twelve, or two
     # threads in the graph, gave no more (TECHNICAL.md, "Calibration's threads").
@@ -750,6 +763,17 @@ def _toward(own: float | None, film: float | None, frames: int, prior: int) -> f
     return weight * own + (1 - weight) * film
 
 
+def steady_scenes(entries: Sequence[grain.Entry], starts: Sequence[int]) -> list[grain.Entry]:
+    """Every scene's frames given the same scaling curves (texture.steady)."""
+    from . import texture
+
+    bounds = [*starts, len(entries)]
+    out: list[grain.Entry] = []
+    for first, end in itertools.pairwise(bounds):
+        out += texture.steady(list(entries[first:end]))
+    return out
+
+
 def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[int],
                chain: Toolchain, cfg: Config, work: Path, prefilter: str) -> Result:
     """`apply` with lag-1 texture (texture.py): the source's grain measured in
@@ -763,11 +787,10 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         raise essential.Mismatch(f"the grain estimate has {len(entries)} frames, the encode "
                                  f"{len(stream.stamps)}")
     starts = sorted({s for s in scene_starts if 0 <= s < len(entries)} | {0})
+    entries = steady_scenes(entries, starts)
     windows = plan_windows(starts, stream.keyframes, len(entries), budget(read, cfg),
                            cfg.grain.calibration_window)
-    log.info("  grain texture: %d windows of up to %d frames in %d of %d scenes",
-             len(windows), cfg.grain.calibration_window,
-             len({w.scene for w in windows}), len(starts))
+    log.info("  grain texture: %s", describe_windows(windows, len(starts)))
     size = (read.width, read.height)
     processes = os.cpu_count() or 2
     prior = 2 * cfg.grain.calibration_window
@@ -823,12 +846,19 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         end = starts[scene + 1] if scene + 1 < len(starts) else len(entries)
         pool = pools[texture.level(corr_of(scene)[0])]
         seeds += texture.scene_seeds(pool, start, end - start, seeds[-1] if seeds else None)
+    # A scene's frames share one body (steady_scenes), so it is shaped once.
+    @functools.lru_cache(maxsize=64)
+    def textured_body(body: tuple[str, ...], scene: int) -> tuple[str, ...]:
+        return texture.textured(grain.Entry(True, 0, body), *corr_of(scene), 0,
+                                strength=strength_of(scene),
+                                chroma=chroma).body  # type: ignore[arg-type]
+
     shaped = []
     for frame, entry in enumerate(entries):
-        scene = scene_of(starts, frame)
-        shaped.append(texture.textured(entry, *corr_of(scene), seeds[frame],
-                                       strength=strength_of(scene),
-                                       chroma=chroma))  # type: ignore[arg-type]
+        if entry.apply:
+            entry = grain.Entry(True, texture.table_seed(seeds[frame]),
+                                textured_body(entry.body, scene_of(starts, frame)))
+        shaped.append(entry)
     _check(shaped)
     first = work / "grain_uncalibrated.tbl"
     first.write_text(grain.retime(shaped, stream.stamps, exact_seeds=True), encoding="utf-8")
