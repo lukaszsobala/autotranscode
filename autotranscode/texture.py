@@ -214,9 +214,12 @@ def textured(entry: grain.Entry, luma: float, cb: float, cr: float, stream_seed:
         elif fields[0] in ("cCb", "cCr"):
             coeffs = balanced(cb if fields[0] == "cCb" else cr)
             line = f"{fields[0]} " + " ".join(map(str, (*coeffs, 0)))
-        elif fields[0] in ("sCb", "sCr") and not chroma[0 if fields[0] == "sCb" else 1]:
+        elif (fields[0] in ("sCb", "sCr") and not chroma[0 if fields[0] == "sCb" else 1]
+              and fields[1:2] != ["0"]):
             # Points at zero, not no points: in 4:2:0 AV1 wants both chroma planes to
-            # have points or neither, and dav1d refuses a frame with only one.
+            # have points or neither, and dav1d refuses a frame with only one. A plane
+            # without points keeps none, or a scene whose curve has no chroma points
+            # would get them in one plane only.
             line = f"{fields[0]} 2 0 0 255 0"
         body.append(line)
     shaped = grain.Entry(True, table_seed(stream_seed), tuple(body))
