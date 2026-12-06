@@ -615,6 +615,22 @@ class TestSteadyScenes(unittest.TestCase):
         self.assertEqual(out[0], off)
         self.assertEqual(texture.steady([off, off]), [off, off])
 
+    def test_a_chroma_plane_with_a_zero_median_keeps_zero_points(self):
+        # Cb without points in most frames, Cr with them: both keep points in 4:2:0.
+        no_cb = grain.Entry(True, 1, tuple("sCb 0" if line.startswith("sCb") else line
+                                           for line in ENTRY.body))
+        out = texture.steady([no_cb, no_cb, ENTRY])[0]
+        lines = {line.split()[0]: line for line in out.body}
+        self.assertEqual(lines["sCb"], "sCb 2 0 0 255 0")
+        self.assertEqual(lines["sCr"].split()[1], "2")
+        grain.check_entry(out)
+        neither = grain.Entry(True, 1, tuple(
+            line.split()[0] + " 0" if line.startswith(("sCb", "sCr")) else line
+            for line in ENTRY.body))
+        out = texture.steady([neither])[0]
+        self.assertIn("sCb 0", out.body)
+        self.assertIn("sCr 0", out.body)
+
     def test_each_scene_is_its_own(self):
         strong = with_luma(ENTRY, "2 0 130 255 130")
         weak = with_luma(ENTRY, "2 0 20 255 20")

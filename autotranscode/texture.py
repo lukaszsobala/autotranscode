@@ -258,7 +258,8 @@ def fewest(x: np.ndarray, y: np.ndarray, most: int, idle: float | None = None) -
 # AV1's most scaling points for a chroma plane.
 MOST_CHROMA_POINTS = 10
 # Frames without grain in a scene that has some keep none from this many in a row
-# (texture.steady): two seconds at 24 frames/s.
+# (texture.steady): two seconds at 24 frames/s. Counted in frames, not seconds:
+# the short runs it fills come from the estimate, which works every 11 frames.
 SHORTEST_GAP = 48
 _LEVELS_8BIT = np.arange(256, dtype=np.float64)
 
@@ -324,6 +325,14 @@ def steady(entries: list[grain.Entry]) -> list[grain.Entry]:
                                 idle=0.5)
             fields = [fields[0], str(len(points) // 2), *(str(round(v)) for v in points)]
         body.append(" ".join(fields))
+    # In 4:2:0 both chroma planes have points or neither (grain.check_entry): one
+    # whose median came out zero beside one that did not keeps two zero points.
+    lines = [line.split() for line in body]
+    counts = {f[0]: int(f[1]) for f in lines if f[0] in ("sCb", "sCr")}
+    from_luma = next(f for f in lines if f[0] == "p")[5] != "0"
+    if not from_luma and len(counts) == 2 and (counts["sCb"] == 0) != (counts["sCr"] == 0):
+        body = [f"{f[0]} 2 0 0 255 0" if counts.get(f[0]) == 0 else " ".join(f)
+                for f in lines]
     steady_body = tuple(body)
     out = [grain.Entry(True, entry.seed, steady_body) for entry in entries]
     start = 0

@@ -412,9 +412,10 @@ and in 23 frames by more than x1.5, where it did in 89; no scene came out worse.
 What is left is Av1an's: where it misses a cut, as it did between two dark shots
 of Film B, the two shots share a curve.
 
-Frames the estimate gives no grain keep none when they run for two seconds or
-more: titles on black, say. A shorter run inside a scene with grain gets the
-scene's. Within scenes these runs were 13 frames or longer; a first version
+Frames the estimate gives no grain keep none when they run for 48 frames or
+more (two seconds at 24 frames/s): titles on black, say. A shorter run inside a
+scene with grain gets the scene's. Within scenes these runs were 13 frames or
+longer, the estimate working every 11 frames whatever the frame rate; a first version
 gave a scene no grain at all when most of its frames had none, which took the
 grain from the last 35 seconds of a 100-second opening that began on titles.
 
