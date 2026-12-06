@@ -371,7 +371,8 @@ variety, but its bottom showed: on Night of the Living Dead the frame that drew
 rank 1,001 had rows of diagonal strokes, rank 148 none. The order is keyed by the scene's
 first frame, so a resumed run or `regrain` draws the same, and no frame repeats
 the seed before it. The table has a segment per frame, each seed less
-grav1synth's 10956, so the stream carries exactly those seeds.
+grav1synth's 10956, so the stream carries exactly those seeds (with the patched
+grav1synth: see [Why grav1synth is patched](#why-grav1synth-is-patched)).
 
 The pool still draws chance shapes. In a 240-pixel crop of Charade, frame 1300's
 seed (rank 32) shows faint diagonal lines that the pool's best does not, yet it
@@ -1511,8 +1512,26 @@ For a table whose segments are in time order and do not overlap -- at most one
 covers a frame -- the patch searches on from the last one found: 1.5 s, the video
 packets byte for byte the same. Any other table is searched as before.
 
+And it gives every frame in a packet the grain of the packet's timestamp. An
+AV1 packet carries the frame it shows and, before it, frames decoded early and
+shown later (SVT-AV1's alternate references, up to 16 frames ahead), which a
+later packet only points to; their grain is the one written when they were
+decoded. So wherever the table changed, frames shown after the change kept the
+grain from before it: in a dark shot of Film B, single frames got ten times the
+grain of their neighbours, and the strength went on and off. Seeds were off too:
+the packet's segment was used twice and the hidden frame's own not at all, so in
+a 108-second excerpt 1,934 of 2,593 frames carried a seed other than the one
+chosen, and 409 another frame's scaling. The patch looks the grain of a hidden
+frame up where it will be shown: as many frames after the last one shown as its
+order hint is ahead, half a frame in (Matroska rounds timestamps to the
+millisecond, and aiming at the frame's start fell into the one before about half
+the time), at the frame interval measured between frames shown one after the
+other (the stream's frame rate before that). In the same excerpt every frame then
+carries its own seed and scaling.
+
 Upstream has merged the range fix (rust-av/grav1synth#47); the header fix (#44)
-is still open, and neither is released, so the patch stays whole.
+is still open, and neither is released, so the patch stays whole. The
+hidden-frame fix is autotranscode's own.
 
 A grav1synth from plain `cargo install` still works for limited-range sources at
 any other size, but `run` refuses it: it has no `--version`, which the patch adds,

@@ -6,16 +6,35 @@
  #[derive(Parser, Debug)]
 +// Names the patched build, so autotranscode can tell it from a stock 0.2.0,
 +// which has no --version at all.
-+#[clap(version = concat!(env!("CARGO_PKG_VERSION"), "+autotranscode.2"))]
++#[clap(version = concat!(env!("CARGO_PKG_VERSION"), "+autotranscode.3"))]
  pub struct Args {
      #[clap(subcommand)]
      command: Commands,
 --- a/src/parser/frame.rs
 +++ b/src/parser/frame.rs
-@@ -551,13 +551,27 @@
+@@ -164,8 +164,11 @@
+             } else {
+                 let (input, show_existing_frame) = take_bool_bit(input)?;
+                 if show_existing_frame {
+-                    let (input, _frame_to_show_map_idx): (_, u8) =
++                    let (input, frame_to_show_map_idx): (_, u8) =
+                         bit_parsers::take(3usize)(input)?;
++                    let shown_hint = self.big_ref_order_hint[usize::from(frame_to_show_map_idx)];
++                    let hint_bits = sequence_header.order_hint_bits;
++                    self.note_shown(shown_hint, packet_ts, hint_bits);
+                     let input = if let Some(id_len) = id_len {
+                         let (input, _display_frame_id): (_, u64) =
+                             bit_parsers::take(id_len)(input)?;
+@@ -551,13 +554,33 @@
                      // There will always be at least 1 bit left that we can read
                      let extra_byte = orig_input[len];
                      let extra_bits_used = input.1;
++                    let grain_ts = self.display_ts(
++                        show_frame,
++                        order_hint,
++                        packet_ts,
++                        sequence_header.order_hint_bits,
++                    );
 +                    let disjoint = self.grain_disjoint;
 +                    let cursor = &mut self.grain_cursor;
                      if let Some(new_header) = self
@@ -23,9 +42,10 @@
                          .as_mut()
                          .and_then(|segments| {
 -                            let mut segment = segments.iter_mut().find(|seg| {
-+                            let covers = |seg: &GrainTableSegment| {
-                                 seg.start_time <= packet_ts && seg.end_time >= packet_ts
+-                                seg.start_time <= packet_ts && seg.end_time >= packet_ts
 -                            });
++                            let covers = |seg: &GrainTableSegment| {
++                                seg.start_time <= grain_ts && seg.end_time >= grain_ts
 +                            };
 +                            let found = if disjoint {
 +                                let start = (*cursor).min(segments.len());
@@ -42,7 +62,18 @@
                              if let Some(segment) = segment.as_mut() {
                                  segment.grain_params.grain_seed = segment
                                      .grain_params
-@@ -735,8 +749,13 @@
+@@ -611,6 +634,10 @@
+                     self.big_ref_order_hint[i] = order_hint;
+                 }
+             }
++            if show_frame {
++                let hint_bits = self.sequence_header.as_ref().unwrap().order_hint_bits;
++                self.note_shown(order_hint, packet_ts, hint_bits);
++            }
+ 
+             Ok((
+                 input,
+@@ -735,8 +762,13 @@
          }
          // overlap flag (1 bit)
          data.push(params.overlap_flag);
@@ -81,6 +112,135 @@
                  }
  
                  Ok((input, Some(Obu::SequenceHeader(header))))
+--- a/src/parser.rs
++++ b/src/parser.rs
+@@ -28,6 +28,17 @@
+     writer: Option<Output>,
+     packet_out: Vec<u8>,
+     incoming_grain_header: Option<Vec<GrainTableSegment>>,
++    // Tables whose segments are in time order and do not overlap (autotranscode
++    // writes them so, up to a segment per frame) are searched from where the last
++    // frame's segment was found: at most one segment covers a frame, so this finds
++    // what a search from the start would, without one for every frame.
++    grain_disjoint: bool,
++    grain_cursor: usize,
++    // The last frame shown: its order hint and its packet's timestamp; and the
++    // time one step of order hint takes, from the frames shown so far. A frame
++    // decoded now and shown later is given the grain of when it is shown.
++    last_shown: Option<(u64, u64)>,
++    hint_ticks: Option<f64>,
+     parsed: bool,
+     size: usize,
+     seen_frame_header: bool,
+@@ -66,6 +77,10 @@
+             big_order_hints: Default::default(),
+             grain_headers: Default::default(),
+             incoming_grain_header: None,
++            grain_disjoint: false,
++            grain_cursor: 0,
++            last_shown: None,
++            hint_ticks: None,
+         }
+     }
+ 
+@@ -83,6 +98,12 @@
+         Self {
+             reader: Some(reader),
+             writer: Some(writer),
++            grain_disjoint: incoming_frame_header.as_ref().is_some_and(|segments| {
++                segments.windows(2).all(|pair| pair[0].end_time < pair[1].start_time)
++            }),
++            grain_cursor: 0,
++            last_shown: None,
++            hint_ticks: None,
+             incoming_grain_header: incoming_frame_header,
+             packet_out: Vec::new(),
+             parsed: Default::default(),
+@@ -99,6 +120,52 @@
+         }
+     }
+ 
++    /// Notes a frame shown at `packet_ts` with `order_hint`, for `display_ts`.
++    pub(crate) fn note_shown(&mut self, order_hint: u64, packet_ts: u64, order_hint_bits: usize) {
++        if let Some((hint, ts)) = self.last_shown {
++            // Only from one frame to the next: a keyframe's order hint need not
++            // follow on from the frames before it.
++            if relative_dist(order_hint, hint, order_hint_bits) == 1 && packet_ts > ts {
++                let ticks = (packet_ts - ts) as f64;
++                // A running mean: Matroska's millisecond timestamps make single
++                // steps alternate (41 and 42 ms at 23.976 fps).
++                self.hint_ticks = Some(self.hint_ticks.map_or(ticks, |t| t + (ticks - t) / 8.0));
++            }
++        }
++        self.last_shown = Some((order_hint, packet_ts));
++    }
++
++    /// When a frame with `order_hint` is shown: its packet's time for a frame
++    /// shown now, and for one decoded now to be shown later (an alternate
++    /// reference), as many frames after the last one shown as its order hint is
++    /// ahead. Its grain is written now, and a later show_existing_frame only
++    /// reuses it, so it must be the grain of then, not of the packet it came in.
++    pub(crate) fn display_ts(
++        &self,
++        show_frame: bool,
++        order_hint: u64,
++        packet_ts: u64,
++        order_hint_bits: usize,
++    ) -> u64 {
++        if show_frame {
++            return packet_ts;
++        }
++        match (self.last_shown, self.hint_ticks) {
++            (Some((hint, ts)), Some(ticks)) => {
++                let steps = relative_dist(order_hint, hint, order_hint_bits);
++                if steps > 0 {
++                    // Half a frame in: its segment starts at its own timestamp,
++                    // which Matroska rounds to the millisecond, so aiming at that
++                    // start fell into the frame before about half the time.
++                    ts + ((steps as f64 + 0.5) * ticks).round() as u64
++                } else {
++                    packet_ts
++                }
++            }
++            _ => packet_ts,
++        }
++    }
++
+     pub fn get_grain_headers(&mut self) -> Result<&[FilmGrainHeader]> {
+         if self.parsed {
+             return Ok(&self.grain_headers);
+@@ -157,7 +224,16 @@
+         }
+ 
+         let mut reader = self.reader.take().unwrap();
+-        let stream_idx = reader.get_video_stream()?.index();
++        let video = reader.get_video_stream()?;
++        let stream_idx = video.index();
++        // The frame interval from the stream's rate until frames shown measure it,
++        // for the frames decoded ahead in the first group.
++        let rate = video.avg_frame_rate();
++        if rate.numerator() > 0 && rate.denominator() > 0 {
++            self.hint_ticks = Some(
++                10_000_000.0 * f64::from(rate.denominator()) / f64::from(rate.numerator()),
++            );
++        }
+         let ictx = reader.input();
+         let mut stream_mapping = vec![0; ictx.nb_streams() as _];
+         let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as _];
+@@ -290,3 +366,13 @@
+         Ok(())
+     }
+ }
++
++/// AV1's get_relative_dist: how far order hint `a` is ahead of `b`.
++pub(crate) const fn relative_dist(a: u64, b: u64, order_hint_bits: usize) -> i64 {
++    if order_hint_bits == 0 {
++        return 0;
++    }
++    let diff = a as i64 - b as i64;
++    let m = 1i64 << (order_hint_bits - 1);
++    (diff & (m - 1)) - (diff & m)
++}
 --- a/src/parser/sequence.rs
 +++ b/src/parser/sequence.rs
 @@ -151,6 +151,7 @@
@@ -107,38 +267,3 @@
                  self.packet_out.extend_from_slice(&obu_out);
                  debug!(
                      "Writing updated sequence header of size {} to packet_out, total packet size \
---- a/src/parser.rs
-+++ b/src/parser.rs
-@@ -28,6 +28,12 @@
-     writer: Option<Output>,
-     packet_out: Vec<u8>,
-     incoming_grain_header: Option<Vec<GrainTableSegment>>,
-+    // Tables whose segments are in time order and do not overlap (autotranscode
-+    // writes them so, up to a segment per frame) are searched from where the last
-+    // frame's segment was found: at most one segment covers a frame, so this finds
-+    // what a search from the start would, without one for every frame.
-+    grain_disjoint: bool,
-+    grain_cursor: usize,
-     parsed: bool,
-     size: usize,
-     seen_frame_header: bool,
-@@ -66,6 +72,8 @@
-             big_order_hints: Default::default(),
-             grain_headers: Default::default(),
-             incoming_grain_header: None,
-+            grain_disjoint: false,
-+            grain_cursor: 0,
-         }
-     }
- 
-@@ -83,6 +91,10 @@
-         Self {
-             reader: Some(reader),
-             writer: Some(writer),
-+            grain_disjoint: incoming_frame_header.as_ref().is_some_and(|segments| {
-+                segments.windows(2).all(|pair| pair[0].end_time < pair[1].start_time)
-+            }),
-+            grain_cursor: 0,
-             incoming_grain_header: incoming_frame_header,
-             packet_out: Vec::new(),
-             parsed: Default::default(),
