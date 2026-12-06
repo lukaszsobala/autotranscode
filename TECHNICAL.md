@@ -446,8 +446,8 @@ measured and drawn correlations go into the file's notes with the factors.
 
 Over the four public-domain excerpts in
 [docs/grain-examples.md](docs/grain-examples.md), measured on every 48th frame of
-the finished files, the grain put back in flat areas is 102% (Night of the
-Living Dead), 94% (Apollo 11), 96% (JFK) and 106% (Charade) of the grain lost. With
+the finished files, the grain put back in flat areas is 101% (Night of the
+Living Dead), 94% (Apollo 11), 96% (JFK) and 107% (Charade) of the grain lost. With
 0.4.6, which scaled the estimate's brightness curve but never reshaped it, the totals
 were much the same (102, 94, 97 and 105%), but not the strength at each brightness:
 JFK's flat areas just above black (10-bit luma 64-95, 44% of what was measured) had
@@ -469,17 +469,19 @@ JFK just above black. With 32 bins, a Gaussian of 32 levels and no scaling, the 
 near-black blocks, which had lost hardly any grain, pulled the grainy levels beside
 them down, and the total fell to 86%. Now, by luma band, what was put back:
 
-| | share of flat blocks | 0.4.6 | curve corrected |
-|---|---|---|---|
-| JFK, 64-95 | 44% | 206% | 104% |
-| JFK, 96-127 | 52% | 88% | 95% |
-| JFK, 128-159 | 4% | 80% | 95% |
-| Charade, 64-127 | 79% | 103% | 106% |
-| Charade, 128-191 | 18% | 107% | 105% |
-| Charade, 192-255 | 2% | 119% | 113% |
-| Night of the Living Dead, 64-127 | 31% | 110% | 98% |
+| | share of flat blocks | 0.4.6 | curve corrected (0.4.7) | one curve per scene (0.4.8) |
+|---|---|---|---|---|
+| JFK, 64-95 | 44% | 206% | 104% | 109% |
+| JFK, 96-127 | 52% | 88% | 95% | 96% |
+| JFK, 128-159 | 4% | 80% | 95% | 96% |
+| Charade, 64-127 | 79% | 103% | 106% | 106% |
+| Charade, 128-191 | 18% | 107% | 105% | 106% |
+| Charade, 192-255 | 2% | 119% | 113% | 110% |
+| Night of the Living Dead, 64-127 | 31% | 110% | 98% | 98% |
 
-Charade's darkest areas are the one step back.
+Charade's darkest areas are the one step back from 0.4.6. With one curve per scene
+(0.4.8, "One curve per scene" above), JFK's near-black areas, which lose the least
+grain, get a little more.
 
 Ten excerpts of 449 to 1,200 frames from ten videos, nine in 1080p and one in 4K
 HDR10, were given grain three ways on the same encode. They were measured on every
@@ -492,12 +494,17 @@ added over the grain lost:
 | SvtFgEssential 1.0.0, a factor per scene | 0.114 | 0.419 |
 | SvtFgEssential 1.1.0, a factor per scene | 0.105 | 0.339 |
 | SvtFgEssential 1.1.0, and the curve corrected | 0.071 | 0.106 |
+| the same, with one curve per scene (0.4.8) | 0.067 | 0.118 |
 
 Eight came out better than with 1.0.0 and a factor per scene, two worse (0.029, then
 0.043; 0.072, then 0.091). With the wider bins and no scaling the nine 1080p excerpts
 had a smaller error, 0.059 on average against 0.067 now, and the 4K one a much larger,
 0.246. An excerpt gives calibration a few dozen frames at most, and a finer correction
 follows their chance more closely; whole films, below, came out better with it.
+
+With one curve per scene, five excerpts came out better (the largest step 0.103 to
+0.049, in an excerpt of eight scenes), and three worse: the black-and-white film's
+0.103 became 0.154, the 4K one's 0.106 became 0.118, and one 0.055 became 0.066.
 
 What is left is mostly in brightnesses few flat blocks have. In the 4K excerpt, areas
 at 704-735 got 3.5 times the grain they lost (0.27, rms, 10-bit), in 0.2% of the
@@ -506,14 +513,19 @@ level, so it was left alone.
 
 Two whole films, 87 and 109 minutes in 1080p, were then given new grain with
 `regrain` and measured the same way on 699 windows of 4 frames each, none of them
-calibration's. Here 0.4.6 is 1.0.0 with a factor per scene:
+calibration's. Here 0.4.6 is 1.0.0 with a factor per scene, and 0.4.8 adds one
+curve per scene:
 
-| | black and white, 0.4.6 | now | colour, 0.4.6 | now |
-|---|---|---|---|---|
-| mean error | 0.557 | 0.237 | 0.175 | 0.085 |
-| added against lost, darkest band (luma 64-127) | x1.61 | x1.07 | x1.04 | x1.02 |
-| added against lost, luma 192-255 | x0.83 | x0.98 | x0.94 | x1.01 |
-| a scene's luma as a whole, spread | 0.187 | 0.085 | 0.266 | 0.131 |
+| | black and white, 0.4.6 | 0.4.7 | 0.4.8 | colour, 0.4.6 | 0.4.7 | 0.4.8 |
+|---|---|---|---|---|---|---|
+| mean error | 0.557 | 0.237 | 0.256 | 0.175 | 0.085 | 0.097 |
+| added against lost, darkest band (luma 64-127) | x1.61 | x1.07 | x1.12 | x1.04 | x1.02 | x1.02 |
+| added against lost, luma 192-255 | x0.83 | x0.98 | x0.96 | x0.94 | x1.01 | x0.99 |
+| a scene's luma as a whole, spread | 0.187 | 0.085 | 0.086 | 0.266 | 0.131 | 0.128 |
+
+One curve per scene leaves each scene's strength as it was and costs a little at
+each brightness: a frame no longer gets a curve of its own. That is the price of
+grain that does not flicker within a shot.
 
 With the wider bins and no scaling the mean errors were 0.249 and 0.087.
 
