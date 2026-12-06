@@ -183,6 +183,18 @@ class TestSpecLimits(unittest.TestCase):
         grain.check_entry(out)
         self.assertIn("sCr 2 0 0 255 0", out.body)
 
+    def test_one_chroma_plane_off_keeps_no_points_on_both(self):
+        # A scene's curve without chroma points (texture.steady) and Cr off: a 4K
+        # film's table once got points on Cr alone and its regrain stopped.
+        none = grain.Entry(True, 1, tuple(
+            line.split()[0] + " 0" if line.startswith(("sCb", "sCr")) else line
+            for line in ENTRY.body))
+        for chroma in ((True, False), (False, True), (False, False)):
+            out = texture.textured(none, 0.2, 0.2, 0.2, 5, chroma=chroma)
+            grain.check_entry(out)
+            self.assertIn("sCb 0", out.body)
+            self.assertIn("sCr 0", out.body)
+
     def test_entries_breaking_the_spec_are_refused(self):
         grain.check_entry(ENTRY)
         broken = {
