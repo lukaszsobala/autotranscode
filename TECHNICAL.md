@@ -280,9 +280,18 @@ the whole excerpt (JFK's, on 28 frames, 17% weak). When the keyframes cannot fil
 the budget, each keyframe's window runs to the next keyframe instead, measuring
 every k-th frame with k set to fill it, so each stretch is decoded once. A video
 whose keyframes fill the budget, about a thousand of them at 1080p and fewer
-above, keeps the short windows. One with fewer is measured the long way too, which
-decodes most of it and takes about four times as long at 1080p (see "Vulkan on
-Intel" under [Hardware](#hardware-the-encode-in-software-decoding-where-it-is-exact)).
+above, keeps the short windows. One with fewer, which is most of Av1an's 1080p
+encodes, is measured the long way too. That decodes most of the video, and the
+encode in both passes, so it takes about three times as long at 1080p.
+
+Longer windows just after each keyframe were tried in place of the long way, since
+they decode far less: windows of up to 16 frames, as many as filled the budget. On
+Film A (Core Ultra 7 258V, Vulkan decoding) they took calibration from 14 minutes
+to 5.6, and its factor for the whole video stayed x1.01. But on 699 held-out
+windows, each scene's grain against the source's spread twice as far (0.247
+against 0.128, rms of the log), and the error by scene and brightness rose from
+0.097 to 0.140. Frames just after a keyframe, which Av1an puts at scene cuts, do
+not stand for the rest of the scene.
 
 ### Grain texture
 

@@ -42,26 +42,46 @@ AR_SHIFT = 7            # coefficients in 1/128ths: lag 1 never needs more than 
 _GRID = 64              # frequency grid for the AR model's autocorrelation
 
 
-def _response(coeffs: tuple[float, ...], lag: int = 1) -> np.ndarray:
+# The autocorrelation lags (row, column) that `correlations` reports.
+_LAGS = {"gain": (0, 0), "right": (0, 1), "down": (1, 0), "down_right": (1, 1),
+         "down_left": (1, -1)}
+
+
+@cache
+def _phases(lag: int) -> tuple[np.ndarray, np.ndarray]:
+    """cos and sin of each AR neighbour's phase over the frequency grid, as
+    (neighbours, grid, grid)."""
     from .av1grain import offsets
-    wy = np.fft.fftfreq(_GRID)[:, None] * 2 * np.pi
-    wx = np.fft.fftfreq(_GRID)[None, :] * 2 * np.pi
-    a = np.ones((_GRID, _GRID), dtype=complex)
-    for c, (dr, dc) in zip(coeffs, offsets(lag), strict=True):
-        a -= c * np.exp(1j * (wy * dr + wx * dc))
-    return a
+    w = np.fft.fftfreq(_GRID) * 2 * np.pi
+    phase = np.stack([w[:, None] * dr + w[None, :] * dc for dr, dc in offsets(lag)])
+    return np.cos(phase), np.sin(phase)
+
+
+@cache
+def _lag_waves() -> np.ndarray:
+    """cos(wy m + wx n) / grid^2 for each of _LAGS, flattened: the inverse DFT at
+    those lags alone, as rows to multiply the power spectrum by."""
+    w = np.fft.fftfreq(_GRID) * 2 * np.pi
+    return np.stack([np.cos(w[:, None] * m + w[None, :] * n).ravel()
+                     for m, n in _LAGS.values()]) / _GRID ** 2
 
 
 def correlations(coeffs: tuple[float, ...], lag: int = 1) -> dict[str, float]:
     """Normalised autocorrelation of the field an AR filter draws from white noise:
-    right, down, down-right, down-left neighbours, and the filter's gain."""
-    power = 1 / np.abs(_response(coeffs, lag)) ** 2
-    acf = np.real(np.fft.ifft2(power))
-    gain = acf[0, 0]
-    acf = acf / gain
-    return {"right": float(acf[0, 1]), "down": float(acf[1, 0]),
-            "down_right": float(acf[1, 1]), "down_left": float(acf[1, -1]),
-            "gain": float(gain)}
+    right, down, down-right, down-left neighbours, and the filter's gain.
+
+    Its power spectrum is 1 / |1 - sum c e^(i w.offset)|^2. The spectrum is real and
+    even, so the autocorrelation at a lag is its mean times a cosine: five sums,
+    not a whole inverse FFT, which made `balanced` take over a minute a film."""
+    cos, sin = _phases(lag)
+    c = np.asarray(coeffs, dtype=np.float64)
+    real = 1 - np.tensordot(c, cos, 1)
+    imag = np.tensordot(c, sin, 1)
+    acf = _lag_waves() @ (1 / (real * real + imag * imag)).ravel()
+    gain = float(acf[0])
+    out = {name: float(value / gain) for name, value in zip(_LAGS, acf, strict=True)}
+    out["gain"] = gain
+    return out
 
 
 def _shape(a: float, upper_left: float) -> tuple[float, float, float, float]:
@@ -69,8 +89,10 @@ def _shape(a: float, upper_left: float) -> tuple[float, float, float, float]:
     return (upper_left, a, 0.0, a)
 
 
+@cache
 def _balance(a: float) -> float:
-    """The upper-left coefficient that makes both diagonals alike for left = up = a."""
+    """The upper-left coefficient that makes both diagonals alike for left = up = a.
+    Cached: every scene's search in `balanced` starts through the same values of a."""
     lo, hi = -a, 0.0
     for _ in range(25):
         mid = (lo + hi) / 2
