@@ -395,6 +395,29 @@ Chroma gets lag 1 too, from its own measured correlation, drawn independently of
 luma (the estimate's coupling term was fitted to its lag-3 luma). Its seeds
 follow from luma's, unscored.
 
+**One curve per scene.** SvtFgEssential estimates again every 11 frames from what
+those frames show, and where a source is starved of bits that can swing far within
+one shot. In a dark shot of Film B, where the source's own encode drops to about a
+fifth of its bits per frame, its luma scaling went from 130 to 12, then to 25,
+with no change of light. The grain drawn followed: 1.3 (10-bit rms) for a second,
+then 2.5 to 3, against a steady 3.3 that the encode lost. So each scene's frames
+now share one set of scaling curves, the median of its frames' curves at every
+brightness (`texture.steady`). Grain belongs to the film and the brightness, not
+to the moment, and the curve still follows brightness, so a lamp lit in the frame
+still gets its own grain. A running median over a second either way was tried:
+it kept a short dip and moved a real step early. On a 108-second excerpt of
+Film B (2,593 frames, six scenes) the grain drawn now differs from what the encode
+lost by 0.096 on average (log ratio, frame by frame), where it differed by 0.127,
+and in 23 frames by more than x1.5, where it did in 89; no scene came out worse.
+What is left is Av1an's: where it misses a cut, as it did between two dark shots
+of Film B, the two shots share a curve.
+
+Frames the estimate gives no grain keep none when they run for two seconds or
+more: titles on black, say. A shorter run inside a scene with grain gets the
+scene's. Within scenes these runs were 13 frames or longer; a first version
+gave a scene no grain at all when most of its frames had none, which took the
+grain from the last 35 seconds of a 100-second opening that began on titles.
+
 **Strength.** Calibration used to match what a 3x3 median removes, which works
 when the synthetic grain has the source's texture. Lag 1 does not: of the same
 total grain, the median removes 38% of NOTLD's own, 28% of SvtFgEssential's and
@@ -602,7 +625,7 @@ Without av-scenechange, regrain falls back to Av1an's detection.
 
 **What made the grain.** The attachment also names the method: `svtfg`, the
 Essential commit, `lag1` with lag-1 texture, and a revision of the code around the
-estimate, as in `svtfg 2a341eb3ac21 lag1 r1` (`pipeline.grain_method`). `regrain`
+estimate, as in `svtfg 2a341eb3ac21 lag1 r2` (`pipeline.grain_method`). `regrain`
 leaves an encode whose grain the current method made, read from the attachment alone
 at the head of the file, so a library-wide regrain of several days, stopped, starts
 again where it was, and files `run` encoded since are left alone. A new Essential

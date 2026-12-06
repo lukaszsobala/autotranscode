@@ -544,6 +544,85 @@ class TestShapeByBrightness(unittest.TestCase):
                          [x for x in ENTRY.body if x.startswith(("sC", "c"))])
 
 
+def with_luma(entry: grain.Entry, points: str, shift: int = 11, seed: int | None = None
+              ) -> grain.Entry:
+    body = []
+    for line in entry.body:
+        fields = line.split()
+        if fields[0] == "p":
+            fields[4] = str(shift)
+            line = " ".join(fields)
+        elif fields[0] == "sY":
+            line = "sY " + points
+        body.append(line)
+    return grain.Entry(True, entry.seed if seed is None else seed, tuple(body))
+
+
+def luma_at(entry: grain.Entry, level: float) -> float:
+    """Scaling at an 8-bit level, in units of scaling_shift 11."""
+    fields = {line.split()[0]: line.split()[1:] for line in entry.body}
+    count = int(fields["sY"][0])
+    values = [float(v) for v in fields["sY"][1:1 + 2 * count]]
+    return float(np.interp(level, values[0::2], values[1::2])) * 2 ** (11 - int(fields["p"][3]))
+
+
+class TestSteadyScenes(unittest.TestCase):
+    """A scene's frames share one set of scaling curves: the median of its frames'."""
+
+    def test_a_jump_within_a_scene_takes_the_median(self):
+        # The dark red scene: a few frames estimated ten times as strong as the rest.
+        strong = [with_luma(ENTRY, "2 0 130 255 130", seed=i) for i in range(3)]
+        weak = [with_luma(ENTRY, f"2 0 {v} 255 {v}", seed=10 + i)
+                for i, v in enumerate((12, 25, 24, 26))]
+        out = texture.steady(strong + weak)
+        self.assertEqual(len({entry.body for entry in out}), 1)
+        self.assertEqual([entry.seed for entry in out], [0, 1, 2, 10, 11, 12, 13])
+        self.assertAlmostEqual(luma_at(out[0], 100), 26, delta=0.5)
+        grain.check_entry(out[0])
+
+    def test_the_curve_keeps_its_shape_over_brightness(self):
+        # Grain that rises in the shadows stays so: the median is per brightness.
+        frames = [with_luma(ENTRY, f"3 0 {80 + i} 60 {40 + i} 255 {20 + i}") for i in range(5)]
+        out = texture.steady(frames)[0]
+        for level, want in ((0, 82), (60, 42), (255, 22)):
+            self.assertAlmostEqual(luma_at(out, level), want, delta=0.6)
+
+    def test_scaling_shifts_are_compared_alike(self):
+        # 40 at shift 10 is 80 at shift 11, and peaks past 255 lower the shift.
+        frames = [with_luma(ENTRY, "2 0 40 255 40", shift=10)] * 3 + [
+            with_luma(ENTRY, "2 0 10 255 10")]
+        self.assertAlmostEqual(luma_at(texture.steady(frames)[0], 128), 80, delta=1)
+        loud = [with_luma(ENTRY, "2 0 200 255 200", shift=10)] * 3
+        out = texture.steady(loud)[0]
+        self.assertEqual(out.body[0].split()[4], "10")
+        self.assertAlmostEqual(luma_at(out, 128), 400, delta=2)
+        grain.check_entry(out)
+
+    def test_a_short_run_without_grain_takes_the_scenes(self):
+        off = grain.Entry(False, 5, ())
+        out = texture.steady([ENTRY, off, ENTRY])
+        self.assertTrue(all(entry.apply for entry in out))
+        self.assertEqual(out[1].seed, 5)
+        self.assertTrue(all(entry.apply for entry in texture.steady([off, ENTRY, off])))
+
+    def test_a_long_run_without_grain_keeps_none(self):
+        # An opening that starts on titles: no grain there, grain once the picture comes.
+        off = grain.Entry(False, 5, ())
+        gap = texture.SHORTEST_GAP
+        out = texture.steady([off] * gap + [ENTRY] * 10 + [off] * (gap - 1) + [ENTRY])
+        self.assertEqual([entry.apply for entry in out],
+                         [False] * gap + [True] * (10 + gap - 1 + 1))
+        self.assertEqual(out[0], off)
+        self.assertEqual(texture.steady([off, off]), [off, off])
+
+    def test_each_scene_is_its_own(self):
+        strong = with_luma(ENTRY, "2 0 130 255 130")
+        weak = with_luma(ENTRY, "2 0 20 255 20")
+        out = scenegrain.steady_scenes([strong, strong, weak, weak, weak, strong], [0, 2])
+        self.assertEqual([round(luma_at(entry, 128)) for entry in out],
+                         [130, 130, 20, 20, 20, 20])
+
+
 class TestLag1Calibration(unittest.TestCase):
     """apply_lag1: texture from the source's grain, then strength in the same blocks."""
 

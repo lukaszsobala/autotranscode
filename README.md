@@ -208,7 +208,7 @@ University and Charade, with measurements and the grain on its own.
 |---|---|
 | **1. Split** | Grain changes from shot to shot: another light, another camera. Each scene gets grain of its own, and a cut never mixes two. It also lets scenes be encoded and estimated in parallel. |
 | **2. Encode** | Grain is random, so it hardly compresses: keeping it would take most of the file. Grainy videos are also smoothed a little first, which saves more. |
-| **3. Estimate** | Film grain is stronger at some brightnesses than at others, and varies within a scene too, so it is estimated all the way through the video, not once from a sample. |
+| **3. Estimate** | Film grain is stronger at some brightnesses than at others, so it is estimated all the way through each scene, not once from a sample. The scene's frames then share one curve of strength by brightness: the estimate can swing from moment to moment where the source is starved of bits, and the grain would flicker. |
 | **4. Measure** | The estimate sees only the source. Comparing the source with the encode, in flat areas where grain is not mistaken for detail, shows how much is really missing and how soft it was. An encode that lost no grain gets none. |
 | **5. Draw** | Players build a frame's grain from one small pattern, and a poor pattern shows as swirls or a grid. autotranscode uses the kind of AV1 grain that repeats least, and gives every frame a new pattern from the best 256 of the 65,536 that AV1 has. |
 | **6. Correct** | Even a good estimate is off, and differently in every scene. The drawn grain is measured the same way as the lost grain, and its strength is corrected: at each brightness for the picture's light and dark, and as a whole for its colour. |

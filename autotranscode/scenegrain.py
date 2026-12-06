@@ -22,6 +22,7 @@ from __future__ import annotations
 import bisect
 import concurrent.futures
 import functools
+import itertools
 import math
 import os
 import shlex
@@ -762,6 +763,17 @@ def _toward(own: float | None, film: float | None, frames: int, prior: int) -> f
     return weight * own + (1 - weight) * film
 
 
+def steady_scenes(entries: Sequence[grain.Entry], starts: Sequence[int]) -> list[grain.Entry]:
+    """Every scene's frames given the same scaling curves (texture.steady)."""
+    from . import texture
+
+    bounds = [*starts, len(entries)]
+    out: list[grain.Entry] = []
+    for first, end in itertools.pairwise(bounds):
+        out += texture.steady(list(entries[first:end]))
+    return out
+
+
 def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[int],
                chain: Toolchain, cfg: Config, work: Path, prefilter: str) -> Result:
     """`apply` with lag-1 texture (texture.py): the source's grain measured in
@@ -775,6 +787,7 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         raise essential.Mismatch(f"the grain estimate has {len(entries)} frames, the encode "
                                  f"{len(stream.stamps)}")
     starts = sorted({s for s in scene_starts if 0 <= s < len(entries)} | {0})
+    entries = steady_scenes(entries, starts)
     windows = plan_windows(starts, stream.keyframes, len(entries), budget(read, cfg),
                            cfg.grain.calibration_window)
     log.info("  grain texture: %s", describe_windows(windows, len(starts)))
@@ -833,12 +846,19 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         end = starts[scene + 1] if scene + 1 < len(starts) else len(entries)
         pool = pools[texture.level(corr_of(scene)[0])]
         seeds += texture.scene_seeds(pool, start, end - start, seeds[-1] if seeds else None)
+    # A scene's frames share one body (steady_scenes), so it is shaped once.
+    @functools.lru_cache(maxsize=64)
+    def textured_body(body: tuple[str, ...], scene: int) -> tuple[str, ...]:
+        return texture.textured(grain.Entry(True, 0, body), *corr_of(scene), 0,
+                                strength=strength_of(scene),
+                                chroma=chroma).body  # type: ignore[arg-type]
+
     shaped = []
     for frame, entry in enumerate(entries):
-        scene = scene_of(starts, frame)
-        shaped.append(texture.textured(entry, *corr_of(scene), seeds[frame],
-                                       strength=strength_of(scene),
-                                       chroma=chroma))  # type: ignore[arg-type]
+        if entry.apply:
+            entry = grain.Entry(True, texture.table_seed(seeds[frame]),
+                                textured_body(entry.body, scene_of(starts, frame)))
+        shaped.append(entry)
     _check(shaped)
     first = work / "grain_uncalibrated.tbl"
     first.write_text(grain.retime(shaped, stream.stamps, exact_seeds=True), encoding="utf-8")

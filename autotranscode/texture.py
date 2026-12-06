@@ -236,15 +236,105 @@ def bent(points: list[float], shape: np.ndarray) -> list[float]:
     centres = np.round(BIN_CENTRES / 4)
     x = np.unique(np.concatenate((old_x, centres)))
     y = np.interp(x, old_x, old_y) * np.interp(x, BIN_CENTRES / 4, shape)
+    return fewest(x, y, MOST_LUMA_POINTS)
+
+
+def fewest(x: np.ndarray, y: np.ndarray, most: int, idle: float | None = None) -> list[float]:
+    """A curve's points (x, y, x, y, ...) less those it misses least when drawn
+    straight past them, until none would be missed by less than `idle` and at
+    most `most` are left (IDLE_POINT by default)."""
+    idle = IDLE_POINT if idle is None else idle
     while len(x) > 2:
         # what the curve would miss each inner point by, drawn straight past it
         along = (x[1:-1] - x[:-2]) / (x[2:] - x[:-2])
         missed = np.abs(y[:-2] + along * (y[2:] - y[:-2]) - y[1:-1])
-        if len(x) <= MOST_LUMA_POINTS and missed.min() >= IDLE_POINT:
+        if len(x) <= most and missed.min() >= idle:
             break
         drop = 1 + int(np.argmin(missed))
         x, y = np.delete(x, drop), np.delete(y, drop)
     return [float(v) for pair in zip(x, y, strict=True) for v in pair]
+
+
+# AV1's most scaling points for a chroma plane.
+MOST_CHROMA_POINTS = 10
+# Frames without grain in a scene that has some keep none from this many in a row
+# (texture.steady): two seconds at 24 frames/s.
+SHORTEST_GAP = 48
+_LEVELS_8BIT = np.arange(256, dtype=np.float64)
+
+
+def _curve(fields: list[str], header: list[str]) -> np.ndarray:
+    """A scaling line's curve at every 8-bit level, in units of scaling_shift 11
+    and grain_scale_shift 0, flat beyond its end points as AV1 draws it."""
+    count = int(fields[1]) if len(fields) > 1 else 0
+    if count == 0:
+        return np.zeros(256)
+    values = [float(v) for v in fields[2:2 + 2 * count]]
+    curve = np.interp(_LEVELS_8BIT, values[0::2], values[1::2])
+    return curve * 2.0 ** (11 - int(header[4]) - int(header[3]))
+
+
+def steady(entries: list[grain.Entry]) -> list[grain.Entry]:
+    """One scene's entries given one set of scaling curves, each the median over
+    its frames at every brightness; seeds and everything else as they were.
+
+    SvtFgEssential estimates again every 11 frames from what those frames show,
+    and on a source that starves a dark scene of bits its estimate jumped tenfold
+    within one still shot (a scaling of 130, then 12, then 25). Grain is the
+    film's at each brightness and does not change within a shot; the curve still
+    follows brightness, so a lamp lighting part of the frame gets its grain.
+    Changes within a scene also showed through grav1synth, which gives a frame
+    the grain of the packet it is decoded in: a hidden frame of the encode, shown
+    8 to 16 frames later, kept the grain of then, and the strength went on and
+    off frame by frame. A scene starts with a keyframe, so none crosses its cut.
+
+    Frames the estimate gave no grain keep none when they run for SHORTEST_GAP
+    frames or more (titles on black), and get the scene's when the run is
+    shorter. Giving a scene none when most of its frames had none took the grain
+    from the last 35 seconds of a 100-second opening that began on titles. Within
+    a scene, the estimate's runs without grain were 13 frames or longer."""
+    applied = [entry for entry in entries if entry.apply]
+    if not applied:
+        return list(entries)
+    template = applied[len(applied) // 2]
+    planes: dict[str, list[np.ndarray]] = {}
+    for entry in applied:
+        lines = [line.split() for line in entry.body]
+        header = next(f for f in lines if f[0] == "p")
+        for fields in lines:
+            if fields[0] in ("sY", "sCb", "sCr"):
+                planes.setdefault(fields[0], []).append(_curve(fields, header))
+    medians = {name: np.median(np.stack(curves), axis=0) for name, curves in planes.items()}
+    peak = max((float(curve.max()) for curve in medians.values()), default=0.0)
+    shift = 11
+    while peak / 2 ** (11 - shift) > 255.5 and shift > SCALING_SHIFTS[0]:
+        shift -= 1
+    body = []
+    for line in template.body:
+        fields = line.split()
+        if fields[0] == "p":
+            fields[3], fields[4] = "0", str(shift)
+        elif fields[0] in medians:
+            curve = np.clip(medians[fields[0]] / 2 ** (11 - shift), 0, 255)
+            points: list[float] = []
+            if curve.max() >= 0.5:
+                # Within half a step of the curve: the points are written whole.
+                points = fewest(_LEVELS_8BIT, curve,
+                                MOST_LUMA_POINTS if fields[0] == "sY" else MOST_CHROMA_POINTS,
+                                idle=0.5)
+            fields = [fields[0], str(len(points) // 2), *(str(round(v)) for v in points)]
+        body.append(" ".join(fields))
+    steady_body = tuple(body)
+    out = [grain.Entry(True, entry.seed, steady_body) for entry in entries]
+    start = 0
+    while start < len(entries):
+        end = start
+        while end < len(entries) and entries[end].apply == entries[start].apply:
+            end += 1
+        if not entries[start].apply and end - start >= SHORTEST_GAP:
+            out[start:end] = entries[start:end]
+        start = end
+    return out
 
 
 def scaled(entry: grain.Entry, luma: float, cb: float, cr: float,

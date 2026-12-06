@@ -497,7 +497,9 @@ def film_grain(read: MediaInfo, base: Path, scene_starts: Sequence[int] | None,
 # due for `regrain`: calibration, texture, seeds. A change that leaves the grain as
 # it was, or improves it too little to be worth a library's regrain, keeps it.
 #   1  0.4.7: luma's grain corrected at each brightness, not only its level
-GRAIN_REVISION = 1
+#   2  0.4.8: one set of scaling curves for each scene, not a frame's own
+#      (texture.steady)
+GRAIN_REVISION = 2
 
 
 def grain_method(cfg: Config, chain: Toolchain) -> str:
