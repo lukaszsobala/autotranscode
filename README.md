@@ -81,11 +81,12 @@ become Opus (`audio.mode`).
 
 **Dolby Vision** metadata is dropped, and the HDR10 or other picture underneath is
 encoded. Profile 5 has none and is skipped, unless you choose to convert it to SDR
-(`dolby_vision.profile5`).
+(`dolby_vision.profile5`). See [Dolby Vision](TECHNICAL.md#dolby-vision).
 
 **Interlaced video** is encoded as it is, with a warning, and players do not
 deinterlace AV1. `autotranscode --deinterlace auto run ...` deinterlaces files flagged
-interlaced; for wrongly flagged ones, name the field order with `tff` or `bff`.
+interlaced; for wrongly flagged ones, name the field order with `tff` or `bff`. See
+[Interlaced sources](TECHNICAL.md#interlaced-sources).
 
 ## Settings
 
@@ -105,6 +106,10 @@ to look at first:
 | `output.replace_source` | Delete each original once its encode is complete and checked. Off by default |
 | `grain.mode` | `auto`, `always` or `never`; also `--grain` |
 | `staging.enabled` | Work from a local copy, for a library on a NAS or a slow disk |
+
+`encode.crf` is the value for 4K; smaller videos get a lower CRF, so that each looks as
+good on screen. [Quality scales with resolution](TECHNICAL.md#quality-scales-with-resolution)
+explains the curve and the other settings that change with resolution.
 
 ## Docker
 
@@ -173,6 +178,8 @@ Without it, `docker compose build` builds nothing.
 The encode always runs on the CPU. The analysis around it decodes H.264, HEVC and AV1
 on NVIDIA, Intel, AMD, Rockchip and Apple hardware, where that gives exactly the same
 frames as software. This is automatic, and `doctor` lists the decoders it will try.
+[Hardware](TECHNICAL.md#hardware-the-encode-in-software-decoding-where-it-is-exact)
+explains how each decoder is checked.
 
 On Intel GPUs under Linux, Vulkan is faster than Quick Sync, but Mesa's driver has to
 be told to offer it:
@@ -246,8 +253,10 @@ autotranscode decides what to encode and how, and drives these tools:
 
 ```bash
 python3 -m unittest discover -s tests     # stdlib only
-scripts/release.sh X.Y.Z                  # release, by pull request; see TECHNICAL.md
+scripts/release.sh X.Y.Z                  # release, by pull request
 ```
+
+How a release is made is in [Releases](TECHNICAL.md#releases).
 
 ## License
 

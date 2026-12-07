@@ -1,7 +1,8 @@
 # autotranscode configuration.
 #
 # Every value below is a default; delete anything you do not want to change.
-# Start from a machine profile, then override only what differs.
+# Start from a machine profile, then override only what differs. Why the
+# defaults are what they are is in TECHNICAL.md.
 #
 #   autotranscode -c ~/.config/autotranscode.toml doctor
 #   autotranscode -c ~/.config/autotranscode.toml measure /media/videos/*.mkv
@@ -9,22 +10,16 @@
 
 [machine]
 # "auto"        rk3588 on an RK3588 board, generic anywhere else.
-# "rk3588"      Rockchip boards. No AV1 hardware encoder exists, so SVT-AV1 runs on
-#               the CPU; defaults to preset 4 / crf 30 / 1 worker.
+# "rk3588"      Rockchip boards: preset 4 / crf 30 / 1 worker.
 # "workstation" many fast cores; preset 4 / crf 28.
 # "generic"     conservative middle ground.
 # The preset and crf set under [encode] below win over any profile's.
 profile = "auto"
 
-# Av1an parallel workers. 0 runs one per six cores, and no more than the memory
-# free when the encode starts can hold, by Av1an's own estimate of a worker's
-# memory (about 11-12 GB for 4K, 3 GB for 1080p).
-#
-# On RK3588 use 1. The binding constraint is memory, not cores: at 4K 10-bit a
-# single SVT-AV1 instance is already several GB, and two of them drive a 16 GB
-# board into swap, while one worker already keeps the cores busy. The rk3588
-# profile sets 1 and the others leave it at 0, so this stays commented out
-# unless you want to override that.
+# Av1an parallel workers. 0 runs one per six cores, and no more than free memory
+# can hold (about 11-12 GB a worker for 4K, 3 GB for 1080p). The rk3588 profile
+# sets 1: two 4K 10-bit encoders drive a 16 GB board into swap, and one already
+# keeps the cores busy.
 # workers = 1
 
 # Scheduling priority, so that a long run leaves the machine usable.
@@ -33,62 +28,55 @@ nice = 10
 # Hardware decoding for the passes autotranscode runs itself (scene cuts, the
 # grain estimate and calibration, verify); Av1an and the encoder always decode in
 # software. "auto" tries rkmpp (Rockchip), cuda (NVIDIA), vulkan (Intel), qsv
-# (Intel), vaapi (AMD, and Intel where qsv will not do) and videotoolbox (macOS),
-# whichever this ffmpeg has and whose device opens, in that order, and uses one for
-# a video only after stretches of it decoded exactly as software decodes it. "off"
-# decodes in software; a name tries only that one.
+# (Intel), vaapi (AMD, and Intel after qsv) and videotoolbox (macOS), in that
+# order, and uses one for a video only once it decodes exactly as software does.
+# "off" decodes in software; a name tries only that one.
 #
 # vulkan on Intel needs ANV_DEBUG=video-decode in the environment autotranscode is
 # started in; it cannot be set here. See "Turning on Vulkan on Intel" in TECHNICAL.md.
 hardware_decode = "auto"
 
 [paths]
-# Leave as "ffmpeg"/"ffprobe" to auto-detect jellyfin-ffmpeg in its usual locations
-# before falling back to PATH. jellyfin-ffmpeg is strongly preferred: it ships
-# tonemapx and rkmpp/rkrga, which distribution builds generally do not.
+# "ffmpeg"/"ffprobe" find jellyfin-ffmpeg in its usual places before PATH. It is
+# preferred: it ships tonemapx and Rockchip's decoders.
 ffmpeg = "ffmpeg"
 ffprobe = "ffprobe"
 av1an = "av1an"
-# The standalone SVT-AV1 encoder binary, which Av1an drives directly. A source
-# build installs it under the prefix you chose (~/.local/bin by default), which
-# is not always on PATH -- give the full path here if `doctor` cannot find it.
+# A source build of SVT-AV1 goes to ~/.local/bin, which is not always on PATH:
+# give the full path if `doctor` cannot find it.
 svtav1encapp = "SvtAv1EncApp"
 grav1synth = "grav1synth"
-# SVT-AV1-Essential's grain estimator (scripts/bootstrap.sh svtfg). Found beside
-# SvtAv1EncApp or in ~/.local/bin when not on PATH.
+# The grain estimator (scripts/bootstrap.sh svtfg). Also looked for beside
+# SvtAv1EncApp and in ~/.local/bin.
 svtfg = "SvtFgEssential"
-# av-scenechange, which regrain finds scene cuts with (scripts/bootstrap.sh
-# scenechange). Found beside Av1an or in ~/.cargo/bin when not on PATH.
+# Finds scene cuts for regrain (scripts/bootstrap.sh scenechange). Also looked for
+# beside Av1an and in ~/.cargo/bin.
 scenechange = "av-scenechange"
 mkvmerge = "mkvmerge"
 
-# Scratch space. The grain analysis writes short lossless excerpts here, which are
-# large for their duration; allow a few GiB (more for 4K).
+# Scratch space: the chunks of the video being encoded, and short lossless
+# excerpts for the grain analysis. Allow a few GiB, more for 4K.
 work_dir = "~/.cache/autotranscode"
 state_file = "~/.cache/autotranscode/state.json"
 
 [encode]
 preset = 4          # SVT-AV1 preset, -1 (slowest) .. 13. Each step is ~1.5-2.2x speed.
-crf = 30            # 1..70. Lower is higher quality and bigger. This is the
-                    # value for a 4K source, and the most any source gets.
+crf = 30            # 1..70, lower is better and bigger. The value for a 4K
+                    # source, and the most any source gets (see below).
 pix_format = "yuv420p10le"   # 10-bit even from 8-bit sources: cheap, and avoids banding.
 tune = 0            # 0 = VQ (subjective quality), 2 = SSIM. Use 0 for watching.
 variance_boost_curve = "auto" # "auto" uses SVT-AV1's PQ curve (2) for HDR10, else 0.
 keyint_sec = 10.0   # Keyframe interval in seconds.
 
-# How Av1an hands each chunk's frames to the encoder. "auto" takes "lsmash" when
-# the L-SMASH-Works VapourSynth plugin loads (`scripts/bootstrap.sh lsmash`), and
-# "hybrid" otherwise. lsmash indexes a video in seconds and seeks to exact frames;
-# its index goes to the work directory, never next to the source. hybrid needs
-# only FFmpeg, but first decodes the whole video on one core to find keyframes --
-# a 5-minute 4K excerpt took 21 minutes, a 4K feature about ten hours -- and
-# copies the video stream into split files. `doctor` lists the plugins that load.
+# How Av1an reads each chunk's frames. "auto" takes "lsmash" when the
+# L-SMASH-Works plugin loads (`scripts/bootstrap.sh lsmash`), else "hybrid", which
+# needs only FFmpeg but first decodes the whole video on one core: about ten hours
+# for a 4K feature. `doctor` lists the plugins that load.
 chunk_method = "auto"
 concat = "mkvmerge"          # mkvmerge avoids ffmpeg's occasional audio-seek breakage.
 sc_method = "standard"       # "fast" is cheaper but cuts scenes worse.
-# Scene detection on frames at most this tall; 0 for full size. A 4K excerpt gave
-# the same 43 cuts at 1080 as at full size, 20% sooner. Going lower saves little
-# at 4K, where decoding is the floor, and added cuts to a 1080p excerpt.
+# Scene detection on frames at most this tall; 0 for full size. At 4K, 1080 gave
+# the same cuts as full size, 20% sooner.
 sc_downscale_height = 1080
 extra_split_sec = 10
 min_scene_len = 24
@@ -96,62 +84,47 @@ min_scene_len = 24
 # Anything extra handed straight to SvtAv1EncApp, e.g. ["--enable-overlays", "1"].
 extra_svt_params = []
 
-# Interlaced sources. "off" encodes the picture as it is, combing and all, and
-# warns about a file flagged interlaced. "auto" deinterlaces (bwdif, one frame
-# per frame) what ffprobe flags interlaced, in its field order. "tff" / "bff"
-# deinterlace every file, top or bottom field first: for a run on files whose
-# flags say progressive, usually with --deinterlace on the command line.
+# Interlaced sources. "off" encodes the combing as it is, with a warning for a
+# file flagged interlaced. "auto" deinterlaces (bwdif) what ffprobe flags
+# interlaced, in its field order. "tff" / "bff" deinterlace every file in that
+# field order, for files wrongly flagged progressive, usually with --deinterlace.
 deinterlace = "off"
 
-# CRF is a quality target per coded pixel, and it is not resolution-neutral: a
-# pixel at 576p is magnified far more on the same screen than one at 2160p, so a
-# single CRF across a mixed library makes the small files look the worst. So the
-# CRF follows a curve over width, relative to `crf` above and never above it:
+# The CRF follows a curve over width, relative to `crf` and never above it, since
+# a pixel at 576p is magnified far more on screen than one at 2160p:
 #
 #   crf = clamp(24 + 3.5 * log2(width / 720), 23, 30)     at crf 30, in 0.25 steps
 #
-# SD (720 wide) 24, NTSC DVD 24.75, PAL DVD 25.75, 720p 27, 1080p 29, and 30 from
-# about 2360 wide up. 4K blocked in fog above 30; 1080p was blocky in a dark scene
-# at 32, held at 30, and has 29 for margin; 720p at 27 and SD at 24 looked like
-# their sources. Set both of the first two to 0 to encode everything at `crf`.
-#
-# Width, because a scope film is cropped to its picture: a 4K print can be
-# 3840x1600 or 3836x2072, and its height would place it at 1080p. Cropping removes
-# bars top and bottom, not the sides. A picture narrower than 16:9 goes by its
-# height instead (1440x1080 4:3 HD counts as 1920, 960x720 as 1280, a DVD as
-# 1024 or 853), and non-square pixels by their shown width.
+# SD 24, NTSC DVD 24.75, PAL DVD 25.75, 720p 27, 1080p 29, and 30 from about 2360
+# wide. Width rather than height, so a 4K scope film cropped to 3840x1600 still
+# counts as 4K; a picture narrower than 16:9 goes by its height. Set the first two
+# to 0 to encode everything at `crf`. See "Quality scales with resolution" in
+# TECHNICAL.md.
 crf_per_doubling = 3.5   # CRF added per doubling of width
 crf_drop_at_720 = 6.0    # how far below `crf` the curve is at 720 wide
 crf_max_drop = 7.0       # never further below `crf` than this
 
-# The next settings take either one number for everything or a table keyed by
-# width, where a source gets the value of the band it falls in: 3000 is 4K, 1700
-# 1080p, 1100 720p, 0 everything below.
+# The next settings take one number for everything, or a table keyed by width
+# where a source gets the value of its band: 3000 is 4K, 1700 1080p, 1100 720p,
+# 0 everything below.
 
-# Variance boost: 0 off, 1-4 on. Spends more bits on flat areas. The only setting
-# that removed blocking in fog and flat areas on a grainy 4K HDR film; more bits
-# alone did not. Below 4K it lost every test: the same size, a worse picture.
+# Variance boost, 0 off, 1-4: more bits on flat areas. It cleared blocking in fog
+# on a grainy 4K film; below 4K it lost every test.
 [encode.variance_boost_strength]
 3000 = 2
 0 = 0
 
-# Dark bias, 0-100: a lower QP for dark frames, the darker the lower. It fixed
-# shadows smearing into blocks on a grainy 1080p film where more bits and variance
-# boost did not. Under synthesised grain, 50 kept the darkest scenes of eleven
-# 1080p films clean where 0 blocked in three; 100 cost 1.2x the size of 50.
-# It acts on whole frames, so a dim video pays for it on most of them.
+# Dark bias, 0-100: a lower QP for dark frames. It stops shadows smearing into
+# blocks at 1080p; it acts on whole frames, so a dim video pays for it throughout.
 [encode.luminance_qp_bias]
 3000 = 0
 1700 = 50
 1100 = 0
 
 # ac-bias, 0-8, keeps texture and grain from flattening; tf strength, 0-4 or -1
-# for the encoder's own default (3), is how hard SVT-AV1 averages neighbouring
-# frames. On a grainy 4K film, variance boost alone left the fog blotched: grain
-# averaged into patches tens of pixels across. ac-bias 1 with strength 1 cleared
-# it where CRF 26 and stronger variance boost did not, for 1.17x the size of the
-# film without them. Turning the filter off scored higher still but looked worse
-# in motion. At 1080p the default filter erased rain; strength 1 brought it back.
+# for the encoder's default (3), is how hard SVT-AV1 averages neighbouring frames,
+# which turns grain into blotches. Together they cleared blotched fog at 4K and
+# brought back rain the default filter erased at 1080p.
 [encode.ac_bias]
 1700 = 1.0
 0 = 0.0
@@ -167,21 +140,22 @@ min_samples = 3
 max_samples = 6
 sample_seconds = 10
 # With grain.denoise_before_encode on, probe grain first, so that a grainy video is
-# sampled denoised, as the real run would encode it. Otherwise it does not run.
+# sampled denoised, as the real run would encode it.
 grain_probe = true
 
 [grain]
-# "auto"   measure each file and take the grain route only when it is grainy
+# "auto"   put grain back where the encode lost some
 # "always" force the grain route
 # "never"  plain encode, no denoising and no synthesis
 mode = "auto"
 
-# "sampled" analyses a few short excerpts (fast, modest disk use).
-# "full" analyses the entire video: more faithful, but needs lossless scratch space
-# proportional to the whole runtime. Expect tens of GiB.
-analysis = "sampled"
-samples = 10           # excerpts for the grain table and its calibration
+# Excerpts for the grain probe (threshold_db below), and for the "svt" and
+# "grav1synth" estimators' tables. The default estimator reads the whole video.
+samples = 10
 sample_seconds = 3
+# "grav1synth" estimator only: "full" analyses the whole video instead of the
+# excerpts, and needs tens of GiB of lossless scratch space.
+analysis = "sampled"
 
 # Denoise before the encode, for videos scoring below threshold_db; grain synthesis
 # puts the grain back. Grainy videos come out smaller and lose a little fine detail.
@@ -189,90 +163,62 @@ denoise_before_encode = true
 denoise_filter = "hqdn3d"
 denoise_strength = "auto"    # "auto" picks from the measured score; or set e.g. "hqdn3d=1.4:1.0:6:6"
 
-# Mean PSNR in dB between a file and a reference-denoised copy of itself. Lower means
-# more grain. Files scoring BELOW this take the denoise + grain-synthesis route.
-#
-# The default came from synthetic test patterns. On eleven real 1080p films grainy
-# 35mm scored 40-43.4, lightly grainy film 44.3-44.7 and a digital film 46.3. Run
-# `autotranscode measure` over titles of your own to see where yours fall.
+# Mean PSNR in dB between a file and a denoised copy of itself; lower means more
+# grain. On eleven 1080p films, grainy 35mm scored 40-43.4, lightly grainy film
+# 44.3-44.7 and a digital film 46.3. `autotranscode measure` shows where yours fall.
 threshold_db = 44.0
 
 keep_table = true            # keep the generated .tbl next to the work dir for inspection
 
 # Who estimates the grain:
-# "svtfg"      SvtFgEssential over the whole video, after the encode, one table entry
-#              per frame, calibrated scene by scene. The default.
-# "svt"        SVT-AV1's estimate on the samples above, one table for the video.
-# "grav1synth" `grav1synth diff` against a denoised copy of the samples.
+# "svtfg"      SvtFgEssential over the whole video, after the encode, calibrated
+#              scene by scene. The default.
+# "svt"        SVT-AV1's estimate on the excerpts above, one table for the video.
+# "grav1synth" `grav1synth diff` against a denoised copy of the excerpts.
 estimator = "svtfg"
 svtfg_jobs = 0               # SvtFgEssential processes; 0 = one per big core
 calibration_frames = 4000    # frames measured for per-scene calibration, at 1080p
 calibration_window = 4       # frames per window, each just after a keyframe
 
 [staging]
-# Copy each source to local storage before reading it, and work from the copy.
-#
-# An encode reads its source many times over many hours: scene detection, every
-# chunk, the grain samples, the final mux. If the library lives on a NAS or a
-# spinning disk, that is hours of constant activity and the drive never idles.
-#
-# Both directions are staged. Reads come from the local copy, and the finished
-# file is written locally too, moving to its destination only once it has passed
-# the output.min_saving_percent check -- writing straight into a folder on that
-# disk would keep it busy just as reading did. The net effect is one read at the
-# start, one write at the end, and an idle disk in between.
-#
-# `regrain` stages as well: the source is copied, the encode taken apart (one read),
-# the new file put together locally and written back once.
-#
-# Worth turning on when the library is on different (slower) storage than
-# paths.work_dir. Pointless when they are the same device.
+# Copy each source to local storage, work from the copy, and write the finished
+# file locally too, moving it to its destination once it passes the saving check.
+# A library on a NAS or a spinning disk then sees one read at the start and one
+# write at the end, instead of hours of activity. `regrain` stages too. Pointless
+# when the library is on the same device as paths.work_dir.
 enabled = false
 
-# Where to put the copies. Empty means <work_dir>/staging. Point this at fast
-# local storage with room for your largest single file.
+# Where to put the copies. Empty means <work_dir>/staging.
 directory = ""
 
-# Refuse to stage unless this multiple of the source size is free. It covers the
-# copy itself plus the encoded output, which is staged alongside it and is
-# normally a small fraction of the source. Staging is only an optimisation: when
-# there is not enough room, or the copy fails, the file is read and written in
-# place instead and the run continues.
+# Stage only when this multiple of the source size is free (the copy and the
+# output). Otherwise, or if the copy fails, the file is used in place.
 min_free_multiple = 1.5
 
-# Leave the copy behind afterwards. Only useful for debugging; a 4K remux is
-# tens of GiB. An interrupted run keeps its copy regardless, and the next run
-# reuses it if the size still matches.
+# Keep the copy afterwards, for debugging. An interrupted run keeps its copy
+# anyway, and the next run reuses it if the size still matches.
 keep = false
 
 [dolby_vision]
-# Dolby Vision carries an RPU alongside a base layer. The RPU cannot be kept:
-# Av1an's chunked pipeline does not carry it through, and it would not survive the
-# re-encode regardless. The base layer, however, usually can.
+# The RPU cannot be kept through Av1an's chunks or the re-encode.
 #
 #   "base-layer"  encode the base layer, drop the RPU (default)
 #   "skip"        leave every Dolby Vision title alone
 #
-# For profiles 7, 8.1, 8.2, 8.4 and 10.x the base layer is a complete, correctly
-# tagged HDR10, HLG or SDR picture -- the same thing Jellyfin serves when it
-# transcodes these titles on the fly. You lose the dynamic per-shot metadata and
-# keep everything else, including the HDR10 static metadata below.
+# For profiles 7, 8.x and 10.x the base layer is a complete HDR10, HLG or SDR
+# picture, as Jellyfin serves when it transcodes them. You lose the per-shot
+# metadata and keep everything else.
 mode = "base-layer"
 
-# Profile 5 is the exception: it has no cross-compatible base layer, so without the
-# RPU it decodes to badly skewed colour.
+# Profile 5 has no such base layer, and without the RPU its colour is skewed.
 #
 #   "skip"         leave profile 5 titles alone (default)
-#   "tonemap-sdr"  reshape them with ffmpeg's tonemapx filter, which reads the RPU
-#                  on the CPU -- but only writes BT.709, so this converts an HDR
-#                  master to SDR. A real downgrade, hence opt-in.
-#
-# There is no CPU path from profile 5 to HDR10. libplacebo could do it but needs a
-# working Vulkan device, which the RK3588's Mali GPU does not provide.
+#   "tonemap-sdr"  convert them to SDR with tonemapx, which reads the RPU but
+#                  writes only BT.709: a real downgrade, hence opt-in.
 profile5 = "skip"
 
-# Tonemapping controls, used only by profile5 = "tonemap-sdr". Defaults match
-# Jellyfin's. peak = 0 lets the filter detect the signal peak itself.
+# Tonemapping for profile5 = "tonemap-sdr", as Jellyfin's defaults. peak = 0
+# lets the filter detect the peak itself.
 tonemap_algorithm = "bt2390"
 tonemap_desat = 0.0
 tonemap_peak = 0.0
@@ -291,24 +237,17 @@ mode = "copy"                # copy | none | text-only (drops PGS/VobSub bitmaps
 [output]
 suffix = ".av1"              # movie.mp4 -> movie.av1.mkv; always Matroska
 # Empty writes next to the source. A directory mirrors the folders below the one
-# given to `run`, so that two videos with the same file name do not collide; files
-# named one by one, or through a .txt list, go to its top.
+# given to `run`, so two videos with the same name do not collide; files named
+# one by one, or through a .txt list, go to its top.
 directory = ""
-# Percent, not a fraction: 10.0 means "must be at least 10% smaller than the
-# source". Below it the encode is deleted and the file recorded as skipped, on the
-# grounds that a marginal saving is not worth a re-encode generation. Set 0.0 to
-# keep every result.
+# The encode must be at least this many percent (not a fraction) and this many MiB
+# smaller than the source, or it is deleted and the file recorded as skipped. Set
+# either to 0.0 to judge by the other alone.
 min_saving_percent = 10.0
-# And at least this many MiB smaller. Both minimums must be met: 10% of a 600 MiB
-# episode is 60 MiB, not worth a re-encode generation or the hours it costs.
-# Set 0.0 to judge by the percentage alone.
 min_saving_mib = 100.0
-# Stop early instead of finding out at the end. Once this percentage of the frames
-# is encoded, the finished chunks are set against the bytes the source spends on
-# the same frames, and the encode stops as soon as the projected result misses
-# either minimum. The file is recorded as skipped and not tried again until
-# the encode settings change. A grainy video can come out larger than its source
-# after days of encoding; this finds out in hours. 0 turns the check off.
+# Once this percentage of the frames is encoded, the result is projected from the
+# finished chunks, and the encode stops if it would miss either minimum. The file
+# is not tried again until the encode settings change. 0 turns the check off.
 check_saving_after_percent = 10.0
 replace_source = false       # true deletes the original after a successful encode, once the
                              # output is on the disk and as long as the original
@@ -318,26 +257,24 @@ extensions = [".mkv", ".mp4", ".m4v", ".avi", ".ts", ".mov", ".webm", ".wmv"]
 skip_codecs = ["av1"]        # do not re-encode what is already AV1
 min_duration_sec = 0.0       # above 0, skip anything shorter than this many seconds
 
-# Skip sources that are already efficient, measured in bits per pixel per second
-# (bitrate / (width * height * fps)). Re-encoding these costs hours and saves
-# little, and min_saving_percent only discovers that after the encode. For scale:
-# a 4K HDR remux is ~0.15, a 1080p web release ~0.08, a good 4K AV1 encode ~0.01.
-# Set 0 to check nothing. A source whose bitrate cannot be read is never skipped.
+# Skip sources already this efficient, in bits per pixel (bitrate / (width *
+# height * fps)): a 4K HDR remux is ~0.15, a 1080p web release ~0.08, a good 4K
+# AV1 encode ~0.01. 0 checks nothing; a source whose bitrate cannot be read is
+# never skipped.
 min_bits_per_pixel = 0.03
 recursive = true
 
-# A video stopped partway whose encoder settings (CRF, preset, filters...) have
-# changed since. Its finished chunks were made with the old ones, and Av1an would
-# finish it with them while taking the filters from the new. "ask" puts the choice
-# on the terminal, and without a terminal (Docker, systemd) leaves the file for
-# now; "restart" starts it again with the new settings; "continue" finishes it
-# with the ones it started with; "skip" leaves it for now. A changed source always
-# starts again.
+# A video stopped partway whose encoder settings have changed since: its finished
+# chunks were made with the old ones. "ask" asks on the terminal, and without one
+# (Docker, systemd) leaves the file for now; "restart" starts again with the new
+# settings; "continue" finishes with the old; "skip" leaves it for now. A changed
+# source always starts again.
 on_changed_settings = "ask"
 
 [tools]
-# autotranscode/toolchain.toml names the tool versions this release was tested
-# with; `doctor` shows how the installed ones compare. "enforce" refuses to run
-# with an untested SVT-AV1, Av1an, grav1synth or jellyfin-ffmpeg major; "warn"
-# logs it and runs anyway, for trying a newer build on purpose.
+# "enforce" refuses to run if an installed SVT-AV1, Av1an, grav1synth or
+# SvtFgEssential is not the exact build autotranscode/toolchain.toml names, or
+# jellyfin-ffmpeg is not its major at that release or newer; "warn" logs it and
+# runs anyway, for trying another build on purpose. `doctor` shows how they
+# compare.
 versions = "enforce"
