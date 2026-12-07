@@ -272,8 +272,9 @@ recursive = true
 on_changed_settings = "ask"
 
 [tools]
-# "enforce" refuses to run unless SVT-AV1, Av1an, grav1synth and SvtFgEssential
-# are the exact builds autotranscode/toolchain.toml names, and jellyfin-ffmpeg is
-# its major at that release or newer; "warn" logs it and runs anyway, for trying
-# another build on purpose. `doctor` shows how they compare.
+# "enforce" refuses to run if an installed SVT-AV1, Av1an, grav1synth or
+# SvtFgEssential is not the exact build autotranscode/toolchain.toml names, or
+# jellyfin-ffmpeg is not its major at that release or newer; "warn" logs it and
+# runs anyway, for trying another build on purpose. `doctor` shows how they
+# compare.
 versions = "enforce"
