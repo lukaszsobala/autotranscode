@@ -44,7 +44,9 @@ The encode settings are explained in
 [Why film grain gets special treatment](#why-film-grain-gets-special-treatment),
 the decoders in
 [Hardware](#hardware-the-encode-in-software-decoding-where-it-is-exact). Only
-short analysis excerpts ever touch the disk as lossless files.
+short analysis excerpts touch the disk as lossless files, unless the
+"grav1synth" estimator is set to analyse the whole video (`grain.analysis =
+"full"`).
 
 **The mux rehearsal.** The mux comes last, so a track it cannot take — MP4's
 mov_text, or 5.1(side) audio on a mainline ffmpeg — used to fail the file after
