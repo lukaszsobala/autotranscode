@@ -568,9 +568,10 @@ def with_fallback(chain: Toolchain, decodes: Sequence[tuple[Path, bool]],
             news = any(_decoders.get(key) != "" for key in keys)
             _decoders.update(dict.fromkeys(keys, ""))
         if news:
-            log.info("  decoding %s failed in software too (%s): not the hardware decoder's "
-                     "doing; decoding in software from now on, past such errors",
-                     " and ".join(sorted({path.name for path, _ in decodes})), _reason(exc))
+            names = sorted({path.name for path, _ in decodes})
+            log.info("  %s %s errors (%s); decoding %s in software from now on, skipping "
+                     "past them", " and ".join(names), "has" if len(names) == 1 else "have",
+                     _reason(exc), "it" if len(names) == 1 else "them")
         return attempt()
     if not stopped():
         for path, grain, method in used:
@@ -590,8 +591,8 @@ def _pass_over(chain: Toolchain, path: Path, grain: bool, method: str,
         passed_over.add(method)
         if _decoders.get(key) == method:
             del _decoders[key]
-    log.warning("  decoding %s with %s failed where software did not (%s); trying the "
-                "next decoder for it from now on", path.name, method, _reason(failure))
+    log.warning("  the hardware decoder %s failed on %s (%s); trying another decoder for "
+                "this file", method, path.name, _reason(failure))
 
 
 def software_decode_args(chain: Toolchain, codec: str) -> list[str]:

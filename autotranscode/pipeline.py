@@ -397,8 +397,8 @@ def check_dolby_vision(info: MediaInfo, cfg: Config) -> None:
     if layer == "none":
         if cfg.dolby_vision.profile5 == "tonemap-sdr":
             log.warning(
-                "  DV profile %s has no viewable base layer; reshaping to SDR BT.709 "
-                "with tonemapx (this discards HDR)", dv.name,
+                "  Dolby Vision profile %s has no picture other players can show; "
+                "converting it to SDR (the HDR is lost)", dv.name,
             )
             return
         raise SkipFile(
@@ -416,8 +416,8 @@ def check_dolby_vision(info: MediaInfo, cfg: Config) -> None:
         )
         return
 
-    log.info("  %s: encoding the %s base layer, RPU not carried over",
-             dv.describe(), layer)
+    log.info("  Dolby Vision profile %s: keeping the %s picture; the Dolby Vision layer "
+             "is dropped", dv.name, layer.upper())
 
 
 def _calibrate_grain(
@@ -435,7 +435,8 @@ def _calibrate_grain(
     measured = grain.calibrate_strength(read.path, grainy, chain, cfg, work, read.duration,
                                         source_filter=encode.deinterlace_filter(read, cfg))
     if measured[0] is None:
-        log.warning("  grain strength not calibrated: measurements inconclusive")
+        log.warning("  the grain's strength couldn't be measured reliably; it stays as "
+                    "estimated")
         return True
     keep, luma, cb, cr = grain.decide_strength(measured, cfg.grain.mode)
     grain.keep_calibration(work, measured, keep, (luma, cb, cr))
@@ -449,8 +450,8 @@ def _calibrate_grain(
     scaled.write_text(grain.scale_table(table.read_text(encoding="utf-8"), luma, cb, cr),
                       encoding="utf-8")
     grain.apply_table(encoded, scaled, chain, grainy)
-    log.info("  grain strength calibrated to the source: luma x%.2f, Cb x%.2f, Cr x%.2f",
-             luma, cb, cr)
+    log.info("  grain strength matched to the source: brightness x%.2f, colour x%.2f and "
+             "x%.2f", luma, cb, cr)
     return True
 
 
@@ -489,7 +490,7 @@ def film_grain(read: MediaInfo, base: Path, scene_starts: Sequence[int] | None,
     if not result.keep or result.video is None:
         log.info("  the encode kept all the source's fine texture; no grain added")
         return base, None
-    log.info("  film grain applied from table")
+    log.info("  film grain added")
     return result.video, result.table
 
 
@@ -1016,7 +1017,7 @@ def _transcode(
             keep = _calibrate_grain(read, encoded, grainy, table, chain, grain_cfg, work)
         if keep:
             video = grainy
-            log.info("  film grain applied from table")
+            log.info("  film grain added")
         else:
             log.info("  the encode kept all the source's fine texture; no grain added")
     elif denoise:

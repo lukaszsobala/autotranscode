@@ -570,8 +570,9 @@ def keep_source_timing(info: MediaInfo, encoded: Path, chain: Toolchain, work: P
     run([chain.mkvmerge, "-q", "-o", str(retimed), "--timestamps", f"0:{stamps}", str(encoded)])
     resume.expect(work, retimed)
     os.replace(retimed, encoded)
-    log.info("  variable frame rate: the encode ran %.1fs; given the source's frame times "
-             "(%.1fs)", actual, expected)
+    log.info("  variable frame rate: the encode now uses the source's frame timings "
+             "(%.1fs)", expected)
+    log.debug("  the encode ran %.1fs before it was given them", actual)
 
 
 # Av1an 0.5.2 and 0.6.0 cut each chunk out of a split segment
