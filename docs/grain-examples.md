@@ -14,10 +14,6 @@ them grainy, so autotranscode smooths some of the grain away before encoding, an
 grain synthesis makes up for it. That makes the files smaller and the encode
 without its grain softer.
 
-Film grain is drawn by the player. dav1d (mpv, VLC, desktop browsers) draws it;
-a hardware AV1 decoder may not, and then shows the flatter picture the grain
-was put back to hide.
-
 **Night of the Living Dead** (1968), two minutes of the 1080p Blu-ray (H.264,
 24 Mbps). 79% smaller; fine texture 60% without the grain; grain put back 101%.
 
@@ -106,8 +102,9 @@ grain.*
   with brightness, and autotranscode matches that too, but only in flat areas of the
   frames it measures. A brightness that is rare there can get somewhat too much or
   too little.
-- **The player has to draw it**, as above. A player that does not shows the
-  smoother encode.
+- **The player has to draw it.** dav1d does (mpv, VLC, desktop browsers); a
+  hardware AV1 decoder may not, and then shows the flatter picture the grain was
+  put back to hide.
 
 How the grain is measured, drawn and calibrated is in
 [TECHNICAL.md](../TECHNICAL.md#why-film-grain-gets-special-treatment).
