@@ -893,17 +893,18 @@ class TestProgress(unittest.TestCase):
     def lines(self, total: int) -> list[str]:
         with self.assertLogs("autotranscode", level="INFO") as logs:
             for finished in range(1, total + 1):
-                scenegrain.log_progress("measuring grain added", finished, total)
+                scenegrain.log_progress("matching new grain to the source", finished, total)
         return [r.getMessage().strip() for r in logs.records]
 
     def test_every_tenth_once_ending_at_100(self):
-        self.assertEqual(self.lines(13), [f"measuring grain added: {p}%"
+        self.assertEqual(self.lines(13), [f"matching new grain to the source: {p}%"
                                           for p in range(10, 101, 10)])
-        self.assertEqual(self.lines(98), [f"measuring grain added: {p}%"
+        self.assertEqual(self.lines(98), [f"matching new grain to the source: {p}%"
                                           for p in range(10, 101, 10)])
 
     def test_fewer_windows_than_tenths(self):
-        self.assertEqual(self.lines(3), [f"measuring grain added: {p}%" for p in (30, 60, 100)])
+        self.assertEqual(self.lines(3), [f"matching new grain to the source: {p}%"
+                                         for p in (30, 60, 100)])
 
 
 if __name__ == "__main__":

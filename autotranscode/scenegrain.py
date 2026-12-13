@@ -812,7 +812,7 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
     prior = 2 * cfg.grain.calibration_window
     lost, kept = measure_flat(chain, windows, stream, base, size, source=read.path,
                               prefilter=prefilter, processes=processes,
-                              label="measuring grain lost")
+                              label="measuring source grain")
     film_lost = texture.Sums.empty()
     for sums in lost.values():
         film_lost.add(sums)
@@ -885,7 +885,7 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         return Result(True, grainy, first)
 
     added, _ = measure_flat(chain, kept, stream, base, size, grainy=grainy,
-                            processes=processes, label="measuring grain added")
+                            processes=processes, label="matching new grain to the source")
     if kept and not added:
         raise CommandError([str(grainy)], 1, "no calibration window of the encode with "
                            "grain could be decoded")
