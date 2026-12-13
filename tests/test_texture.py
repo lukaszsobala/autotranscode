@@ -872,6 +872,23 @@ class TestMeasureFlatChildren(unittest.TestCase):
         self.assertEqual(built, [False, False])
         self.assertEqual(warnings, [])
 
+    def test_a_failure_the_timer_fires_on_late_is_not_a_hang(self):
+        # The child fails on its own; the timer fires between its exit and the cancel.
+        class Late:
+            def __init__(self, interval, function):
+                self.function = function
+
+            def start(self):
+                pass
+
+            def cancel(self):
+                self.function()
+
+        with unittest.mock.patch.object(scenegrain.threading, "Timer", Late):
+            built, warnings = self.run_windows("import sys; sys.exit(1)", 30.0)
+        self.assertEqual(built, [False, False])
+        self.assertEqual(warnings, [])
+
     def test_a_stop_is_not_a_hang(self):
         # The child is still running when the stop kills it.
         stopped = threading.Event()

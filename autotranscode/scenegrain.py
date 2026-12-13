@@ -504,7 +504,9 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
         # stderr to a file, not a pipe: read only after stdout ends, a pipe that
         # filled with warnings would stop ffmpeg, and with it stdout, until the timeout.
         # Set only by the timer: a stop (Ctrl-C, children.stop) kills the child as
-        # well, and is no sign of a hang.
+        # well, and is no sign of a hang. The timer can also fire after a child that
+        # failed on its own has exited, before it is cancelled: its kill then does
+        # nothing, and the exit status stays positive.
         timed_out = threading.Event()
         with tempfile.TemporaryFile() as errors, \
                 subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -541,8 +543,8 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
                 timer.cancel()
                 children.discard(child)
         if child.returncode:
-            if timed_out.is_set() and not children.stopping.is_set() \
-                    and not software.is_set():
+            if child.returncode < 0 and timed_out.is_set() \
+                    and not children.stopping.is_set() and not software.is_set():
                 software.set()
                 log.warning("  a grain measurement got stuck; using the software decoder "
                             "from now on")
