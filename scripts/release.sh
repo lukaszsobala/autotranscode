@@ -88,7 +88,8 @@ if [[ -z $publish ]]; then
   exit 0
 fi
 
-# The tools that change since the last release, as `update` will name them.
+# The tools that change since the last release, as `update` will name them; nothing
+# when none do.
 if [[ -n $tagged ]]; then
   notes=$(git tag --list --format='%(contents:body)' "$tag")
 else
@@ -117,14 +118,18 @@ else:
              f"{short(old[name].version) if name in old else 'new'} -> {short(pin.version)}"
              for name, pin in tools.items()
              if name not in old or old[name].version != pin.version]
-    print("Tools: " + ", ".join(moved) if moved else "No tool changes.")
+    if moved:
+        print("Tools: " + ", ".join(moved))
 EOF
 )
-  git tag -a "$tag" -m "autotranscode $version" -m "$notes"
+  message=(-m "autotranscode $version")
+  [[ -z $notes ]] || message+=(-m "$notes")
+  git tag -a "$tag" "${message[@]}"
 fi
-printf 'Tagged %s on %s\n%s\n' "$tag" "$(git rev-parse --short "$tag^{commit}")" "$notes"
+printf 'Tagged %s on %s\n' "$tag" "$(git rev-parse --short "$tag^{commit}")"
+[[ -z $notes ]] || printf '%s\n' "$notes"
 git push origin "refs/tags/$tag"
-printf '%s\n\n%s\n' "$(cat "$notes_file")" "$notes" \
+{ printf '%s\n' "$(cat "$notes_file")"; [[ -z $notes ]] || printf '\n%s\n' "$notes"; } \
   | gh release create "$tag" --title "autotranscode $version" --notes-file - --verify-tag \
   || die "no GitHub release page, though the tag, which \`update\` reads, is pushed. Run this again to make the page"
 printf 'Next, the Docker image: scripts/docker-publish.sh says how\n'
