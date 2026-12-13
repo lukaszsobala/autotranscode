@@ -374,11 +374,11 @@ class TestStepWindows(unittest.TestCase):
 
     def test_the_log_tells_stepped_windows_from_short_ones(self):
         short = scenegrain.plan_windows([0, 100], list(range(0, 2000, 24)), 2000, 40, 4)
-        self.assertIn("11 windows of up to 4 frames in 2 of 2 scenes",
-                      scenegrain.describe_windows(short, 2))
+        self.assertEqual("measuring 11 short stretches in 2 of 2 scenes",
+                         scenegrain.describe_windows(short, 2))
         stepped = scenegrain.plan_windows([0], self.keys, 5193, 2000, 4)
-        self.assertIn("9 windows to the next keyframe, 1 frame in 3 measured",
-                      scenegrain.describe_windows(stepped, 1))
+        self.assertIn("measuring 9 stretches in 1 of 1 scenes, 1 frame in 3 up to the next "
+                      "keyframe", scenegrain.describe_windows(stepped, 1))
 
     def test_stepped_windows_select_every_step_and_get_longer_to_finish(self):
         window = scenegrain.Window(0, 577, 578, 192, 3)
@@ -863,7 +863,7 @@ class TestMeasureFlatChildren(unittest.TestCase):
         built, warnings = self.run_windows("import time; time.sleep(30)", 0.3)
         self.assertEqual(built, [False, True])
         self.assertEqual(len(warnings), 1)
-        self.assertIn("hung", warnings[0])
+        self.assertIn("got stuck", warnings[0])
 
     def test_a_window_killed_by_anything_else_is_not_a_hang(self):
         # As a Ctrl-C or children.stop kills it: by a signal, before its timeout.

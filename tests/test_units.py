@@ -6051,7 +6051,8 @@ class TestHardwareDecode(unittest.TestCase):
             tried = self.fall_back(failure)
         # Run again in software, still stopping at a decoding error.
         self.assertEqual(tried, [self.CUDA, ["-xerror"]])
-        self.assertIn("failed where software did not (get_buffer() failed)", logged.output[0])
+        self.assertIn("failed on", logged.output[0])
+        self.assertIn("(get_buffer() failed); trying another decoder", logged.output[0])
         # What QSV printed on this machine; libva's banner is no reason.
         said = CommandError(["ffmpeg"], 234, "libva info: VA-API version 1.24.0\nlibva info: "
                             "Trying to open /usr/lib/dri/iHD_drv_video.so\n[h264_qsv @ 0x5] "
@@ -6084,7 +6085,8 @@ class TestHardwareDecode(unittest.TestCase):
         # A third time in software as a run without hardware decodes, past them.
         self.assertEqual(tried, [self.CUDA, ["-xerror"], []])
         self.assertEqual(self.later, [])
-        self.assertIn("failed in software too", "\n".join(logged.output))
+        self.assertIn("errors (", "\n".join(logged.output))
+        self.assertIn("in software from now on, skipping past them", "\n".join(logged.output))
         self.assertNotIn("WARNING", "\n".join(logged.output))
 
     def test_parts_failing_at_once_say_so_once(self):
@@ -6112,7 +6114,7 @@ class TestHardwareDecode(unittest.TestCase):
                 concurrent.futures.ThreadPoolExecutor(2) as pool:
             for future in [pool.submit(part) for _ in range(2)]:
                 future.result()
-        self.assertEqual(sum("failed in software too" in line for line in logged.output), 1)
+        self.assertEqual(sum("skipping past them" in line for line in logged.output), 1)
 
     def test_a_frame_count_software_misses_too_is_raised(self):
         missed = essential.Mismatch("the estimate did not cover 100 frames")

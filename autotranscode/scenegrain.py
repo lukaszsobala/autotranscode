@@ -177,14 +177,13 @@ def plan_windows(scene_starts: Sequence[int], keyframes: Sequence[int], frames: 
 
 
 def describe_windows(windows: Sequence[Window], scenes: int) -> str:
-    """How the windows were laid out, for the log."""
+    """What is about to be measured, for the log. A window is a "stretch" there."""
     where = f"in {len({w.scene for w in windows})} of {scenes} scenes"
     stepped = [w.step for w in windows if w.step > 1]
     if stepped:
-        return (f"{len(windows)} windows to the next keyframe, 1 frame in {max(stepped)} "
-                f"measured, {sum(w.frames for w in windows)} frames {where}")
-    return (f"{len(windows)} windows of up to {max((w.frames for w in windows), default=0)} "
-            f"frames {where}")
+        return (f"measuring {len(windows)} stretches {where}, 1 frame in {max(stepped)} up "
+                f"to the next keyframe ({sum(w.frames for w in windows)} frames)")
+    return f"measuring {len(windows)} short stretches {where}"
 
 
 def budget(info: MediaInfo, cfg: Config) -> int:
@@ -355,8 +354,8 @@ def measure(chain: Toolchain, windows: Sequence[Window], source: Path, base: Pat
                 child.communicate()
                 if not software.is_set():
                     software.set()
-                    log.warning("  a calibration window hung; decoding in software "
-                                "from now on")
+                    log.warning("  a grain measurement got stuck; using the software "
+                                "decoder from now on")
                 raise CommandError(argv, -1, f"timed out after {window_timeout(window):.0f}s"
                                    ) from None
             finally:
@@ -545,7 +544,8 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
             if timed_out.is_set() and not children.stopping.is_set() \
                     and not software.is_set():
                 software.set()
-                log.warning("  a calibration window hung; decoding in software from now on")
+                log.warning("  a grain measurement got stuck; using the software decoder "
+                            "from now on")
             raise CommandError(argv, child.returncode, err)
         if source is not None and not texture.aligned(*lows):
             log.debug("calibration window at frame %d left out: its frames do not line "
@@ -574,8 +574,8 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
             children.stop(pool)
             raise
     if source is not None and len(kept) < done:
-        log.info("  grain texture: %d of %d windows left out, their frames one off the "
-                 "encode's", done - len(kept), done)
+        log.info("  grain: %d of %d stretches left out (their frames didn't line up with "
+                 "the encode's)", done - len(kept), done)
     return out, sorted(kept, key=lambda w: w.start)
 
 
@@ -623,15 +623,28 @@ class Calibration:
     def for_scene(self, scene: int) -> tuple[float, float, float]:
         return self.scenes.get(scene, self.film)
 
-    def describe(self) -> str:
+    def _deciles(self) -> tuple[float, float] | None:
+        """The 10th and 90th percentile of the scenes' luma factors, from 5 scenes."""
         luma = sorted(f[0] for f in self.scenes.values())
-        spread = ""
-        if len(luma) >= 5:
-            deciles = statistics.quantiles(luma, n=10)
-            spread = (f"; luma by scene x{deciles[0]:.2f} to x{deciles[-1]:.2f} "
-                      f"(10th to 90th percentile) over {len(luma)} scenes")
+        if len(luma) < 5:
+            return None
+        deciles = statistics.quantiles(luma, n=10)
+        return deciles[0], deciles[-1]
+
+    def describe(self) -> str:
+        """For the log: the film's strength, and most scenes' around it."""
+        spread = self._deciles()
+        most = (f", most scenes between x{spread[0]:.2f} and x{spread[1]:.2f}"
+                if spread else "")
+        return f"strength x{self.film[0]:.2f}{most}"
+
+    def details(self) -> str:
+        """For -v: every plane's factor, and how the scenes' spread was taken."""
+        spread = self._deciles()
+        scenes = (f"; luma by scene x{spread[0]:.2f} to x{spread[1]:.2f} (10th to 90th "
+                  f"percentile) over {len(self.scenes)} scenes" if spread else "")
         return (f"luma x{self.film[0]:.2f}, Cb x{self.film[1]:.2f}, Cr x{self.film[2]:.2f} "
-                f"for the whole video{spread}")
+                f"for the whole video{scenes}")
 
 
 def calibrate(energies: dict[int, Energies], mode: str,
@@ -696,8 +709,8 @@ def report(luma: float, saturated: int, frames: int) -> None:
                     "a factor this far from 1 says it was off by more than strength",
                     luma)
     if saturated:
-        log.warning("  grain: %d of %d frames would need a scaling above 255, AV1's "
-                    "limit; their grain is weaker than measured", saturated, frames)
+        log.warning("  grain: %d of %d frames need more grain than AV1 can add; they get "
+                    "the most it allows", saturated, frames)
 
 
 @dataclass(frozen=True, slots=True)
@@ -737,7 +750,7 @@ def apply_estimate(read: MediaInfo, base: Path, table: Path, scene_starts: Seque
 
     windows = plan_windows(starts, stream.keyframes, len(entries), budget(read, cfg),
                            cfg.grain.calibration_window)
-    log.info("  grain calibration: %s", describe_windows(windows, len(starts)))
+    log.info("  grain: %s", describe_windows(windows, len(starts)))
     # A window per core, each single-threaded (window_command): 0.89 s a window on
     # an RK3588 against 1.09 for four at ffmpeg's default threads. Twelve, or two
     # threads in the graph, gave no more (TECHNICAL.md, "Calibration's threads").
@@ -745,7 +758,8 @@ def apply_estimate(read: MediaInfo, base: Path, table: Path, scene_starts: Seque
                        processes=os.cpu_count() or 2)
     calibration = calibrate(energies, cfg.grain.mode, prior=2 * cfg.grain.calibration_window)
     if calibration is None:
-        log.warning("  grain strength not calibrated: measurements inconclusive")
+        log.warning("  the grain's strength couldn't be measured reliably; it stays as "
+                    "estimated")
         return Result(True, grainy, first)
     saturated = frames_at_255(entries, starts, calibration) if calibration.keep else 0
     grain.keep_calibration(work, calibration.measured, calibration.keep, calibration.film,
@@ -759,7 +773,8 @@ def apply_estimate(read: MediaInfo, base: Path, table: Path, scene_starts: Seque
                      encoding="utf-8")
     grain.apply_table(base, final, chain, grainy)
     first.unlink(missing_ok=True)
-    log.info("  grain calibrated scene by scene: %s", calibration.describe())
+    log.info("  grain matched to the source: %s", calibration.describe())
+    log.debug("  grain calibrated scene by scene: %s", calibration.details())
     return Result(True, grainy, final)
 
 
@@ -806,7 +821,7 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
     entries = steady_scenes(entries, starts)
     windows = plan_windows(starts, stream.keyframes, len(entries), budget(read, cfg),
                            cfg.grain.calibration_window)
-    log.info("  grain texture: %s", describe_windows(windows, len(starts)))
+    log.info("  grain: %s", describe_windows(windows, len(starts)))
     size = (read.width, read.height)
     processes = os.cpu_count() or 2
     prior = 2 * cfg.grain.calibration_window
@@ -939,9 +954,12 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
                      encoding="utf-8")
     grain.apply_table(base, final, chain, grainy)
     first.unlink(missing_ok=True)
-    log.info("  grain texture: neighbour correlation %s%s; strength calibrated scene by "
-             "scene: %s", "/".join("-" if c is None else f"{c:.2f}" for c in film_corr),
-             "" if all(chroma) else " (no {} grain: the encode lost next to none)".format(
-                 " or ".join(n for n, on in zip(("Cb", "Cr"), chroma, strict=True) if not on)),
-             calibration.describe())
+    off = [name for name, on in zip(("Cb", "Cr"), chroma, strict=True) if not on]
+    log.info("  grain: coarseness %.2f (0 is finest); %s%s", film_corr[0],
+             calibration.describe(),
+             "" if not off else "; no colour grain (the encode lost almost none)"
+             if len(off) == 2 else f"; no {off[0]} colour grain (the encode lost almost none)")
+    log.debug("  grain texture: neighbour correlation %s; strength calibrated scene by "
+              "scene: %s", "/".join("-" if c is None else f"{c:.2f}" for c in film_corr),
+              calibration.details())
     return Result(True, grainy, final)
