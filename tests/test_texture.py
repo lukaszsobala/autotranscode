@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import itertools
 import json
+import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -828,6 +830,80 @@ class TestLag1Calibration(unittest.TestCase):
         cfg.grain.texture = "lag3"
         with self.assertRaisesRegex(config.ConfigError, "grain.texture"):
             config.validate(cfg)
+
+
+class TestMeasureFlatChildren(unittest.TestCase):
+    """measure_flat decodes in software after a window hangs, and only then."""
+
+    def run_windows(self, child_code: str, timeout: float) -> tuple[list[bool], list[str]]:
+        """Two windows, one at a time, each running `child_code` in place of ffmpeg:
+        whether each was built to decode in software, and the warnings logged."""
+        stream = scenegrain.Stream([0, 416_666], [0.0, 1 / 24], [0])
+        windows = [scenegrain.Window(0, 0, 0, 1), scenegrain.Window(0, 0, 1, 1)]
+        built: list[bool] = []
+
+        def command(*args, software=False, plan=None):
+            built.append(software)
+            return [sys.executable, "-c", child_code]
+
+        with unittest.mock.patch.object(scenegrain.essential, "start_time", return_value=0.0), \
+                unittest.mock.patch.object(scenegrain, "pair_command", side_effect=command), \
+                unittest.mock.patch.object(scenegrain, "window_timeout", return_value=timeout), \
+                unittest.mock.patch.object(
+                    scenegrain.verify, "with_fallback",
+                    side_effect=lambda chain, decodes, attempt, stopping: attempt()), \
+                unittest.mock.patch.object(scenegrain, "layout",
+                                           return_value=scenegrain.Layout(("ffmpeg",), 1, 1)), \
+                self.assertLogs("autotranscode", level="DEBUG") as logs:
+            scenegrain.measure_flat(make_chain(), windows, stream, Path("/base.mkv"), (64, 64),
+                                    grainy=Path("/grainy.mkv"), processes=1)
+        return built, [r.getMessage() for r in logs.records if r.levelname == "WARNING"]
+
+    def test_a_window_killed_by_its_timer_turns_software_on(self):
+        built, warnings = self.run_windows("import time; time.sleep(30)", 0.3)
+        self.assertEqual(built, [False, True])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("hung", warnings[0])
+
+    def test_a_window_killed_by_anything_else_is_not_a_hang(self):
+        # As a Ctrl-C or children.stop kills it: by a signal, before its timeout.
+        built, warnings = self.run_windows(
+            "import os, signal; os.kill(os.getpid(), signal.SIGKILL)", 30.0)
+        self.assertEqual(built, [False, False])
+        self.assertEqual(warnings, [])
+
+    def test_a_stop_is_not_a_hang(self):
+        # The child is still running when the stop kills it.
+        stopped = threading.Event()
+
+        class Stopping(scenegrain.Children):
+            def add(self, *procs):
+                super().add(*procs)
+                self.stop()
+                stopped.set()
+
+        with unittest.mock.patch.object(scenegrain, "Children", Stopping):
+            built, warnings = self.run_windows("import time; time.sleep(30)", 30.0)
+        self.assertTrue(stopped.is_set())
+        self.assertEqual(built, [False, False])   # the second window stops before ffmpeg
+        self.assertEqual(warnings, [])
+
+
+class TestProgress(unittest.TestCase):
+    def lines(self, total: int) -> list[str]:
+        with self.assertLogs("autotranscode", level="INFO") as logs:
+            for finished in range(1, total + 1):
+                scenegrain.log_progress("measuring grain added", finished, total)
+        return [r.getMessage().strip() for r in logs.records]
+
+    def test_every_tenth_once_ending_at_100(self):
+        self.assertEqual(self.lines(13), [f"measuring grain added: {p}%"
+                                          for p in range(10, 101, 10)])
+        self.assertEqual(self.lines(98), [f"measuring grain added: {p}%"
+                                          for p in range(10, 101, 10)])
+
+    def test_fewer_windows_than_tenths(self):
+        self.assertEqual(self.lines(3), [f"measuring grain added: {p}%" for p in (30, 60, 100)])
 
 
 if __name__ == "__main__":

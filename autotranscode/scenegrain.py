@@ -287,6 +287,16 @@ def layout(chain: Toolchain, windows: Sequence[Window]) -> Layout:
 def window_timeout(window: Window) -> float:
     return WINDOW_TIMEOUT * max(1.0, window.frames * window.step / 16)
 
+
+def log_progress(label: str, finished: int, total: int) -> None:
+    """Logged as `finished` of `total` windows passes each tenth: 10% to 100%
+    whatever the count, failed windows counted, and one line per tenth."""
+    if total <= 0:
+        return
+    tenth = 10 * finished // total
+    if tenth > 10 * (finished - 1) // total:
+        log.info("  %s: %d%%", label, 10 * tenth)
+
 # The source is sought from this far before the window: its keyframes are not
 # the encode's, so the seek lands wherever the source's last one before was.
 SOURCE_SEEK = 3.0
@@ -362,12 +372,12 @@ def measure(chain: Toolchain, windows: Sequence[Window], source: Path, base: Pat
 
     sums: dict[int, list[float]] = {}
     counts: dict[int, int] = {}
-    done = 0
     children = Children()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, processes)) as pool:
         futures = [pool.submit(one, number, window) for number, window in enumerate(windows)]
         try:
-            for future in concurrent.futures.as_completed(futures):
+            for finished, future in enumerate(concurrent.futures.as_completed(futures), 1):
+                log_progress("grain calibration", finished, len(windows))
                 try:
                     scene, planes = future.result()
                 except CommandError as exc:
@@ -380,9 +390,6 @@ def measure(chain: Toolchain, windows: Sequence[Window], source: Path, base: Pat
                 for index, values in enumerate(planes):
                     totals[index] += sum(values[:frames])
                 counts[scene] = counts.get(scene, 0) + frames
-                done += 1
-                if done % max(1, len(windows) // 10) == 0:
-                    log.info("  grain calibration: %d%%", round(100 * done / len(windows)))
         except BaseException:
             children.stop(pool)
             raise
@@ -448,13 +455,14 @@ def _planes(frame: np.ndarray, width: int,
 
 def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, base: Path,
                  size: tuple[int, int], *, source: Path | None = None, prefilter: str = "",
-                 grainy: Path | None = None,
-                 processes: int = 2) -> tuple[dict[int, texture.Sums], list[Window]]:
+                 grainy: Path | None = None, processes: int = 2,
+                 label: str = "grain calibration",
+                 ) -> tuple[dict[int, texture.Sums], list[Window]]:
     """Flat-area sums per scene (texture.frame_sums) from every window: the source
     against the encode without grain, or the encode with grain against it; and
     the windows measured. Against the source, a window whose frames do not line up
     with the encode's (texture.aligned) is left out: its difference would be
-    motion, not grain."""
+    motion, not grain. `label` starts the progress lines."""
     import numpy as np
 
     from . import texture
@@ -496,11 +504,19 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
         lows: tuple[list[np.ndarray], list[np.ndarray]] = ([], [])
         # stderr to a file, not a pipe: read only after stdout ends, a pipe that
         # filled with warnings would stop ffmpeg, and with it stdout, until the timeout.
+        # Set only by the timer: a stop (Ctrl-C, children.stop) kills the child as
+        # well, and is no sign of a hang.
+        timed_out = threading.Event()
         with tempfile.TemporaryFile() as errors, \
                 subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=errors, env=child_env(chain.bin_dirs)) as child:
             children.add(child)
-            timer = threading.Timer(window_timeout(window), child.kill)
+
+            def expire() -> None:
+                timed_out.set()
+                child.kill()
+
+            timer = threading.Timer(window_timeout(window), expire)
             timer.start()
             try:
                 assert child.stdout is not None
@@ -526,7 +542,8 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
                 timer.cancel()
                 children.discard(child)
         if child.returncode:
-            if child.returncode < 0 and not software.is_set():
+            if timed_out.is_set() and not children.stopping.is_set() \
+                    and not software.is_set():
                 software.set()
                 log.warning("  a calibration window hung; decoding in software from now on")
             raise CommandError(argv, child.returncode, err)
@@ -542,7 +559,8 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, processes)) as pool:
         futures = [pool.submit(one, window) for window in windows]
         try:
-            for future in concurrent.futures.as_completed(futures):
+            for finished, future in enumerate(concurrent.futures.as_completed(futures), 1):
+                log_progress(label, finished, len(windows))
                 try:
                     window, sums = future.result()
                 except CommandError as exc:
@@ -552,8 +570,6 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
                 if sums is not None:
                     out.setdefault(window.scene, texture.Sums.empty()).add(sums)
                     kept.append(window)
-                if done % max(1, len(windows) // 10) == 0:
-                    log.info("  grain calibration: %d%%", round(100 * done / len(windows)))
         except BaseException:
             children.stop(pool)
             raise
@@ -795,7 +811,8 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
     processes = os.cpu_count() or 2
     prior = 2 * cfg.grain.calibration_window
     lost, kept = measure_flat(chain, windows, stream, base, size, source=read.path,
-                              prefilter=prefilter, processes=processes)
+                              prefilter=prefilter, processes=processes,
+                              label="measuring grain lost")
     film_lost = texture.Sums.empty()
     for sums in lost.values():
         film_lost.add(sums)
@@ -868,7 +885,7 @@ def apply_lag1(read: MediaInfo, base: Path, table: Path, scene_starts: Sequence[
         return Result(True, grainy, first)
 
     added, _ = measure_flat(chain, kept, stream, base, size, grainy=grainy,
-                            processes=processes)
+                            processes=processes, label="measuring grain added")
     if kept and not added:
         raise CommandError([str(grainy)], 1, "no calibration window of the encode with "
                            "grain could be decoded")
