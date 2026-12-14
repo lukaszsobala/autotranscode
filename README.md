@@ -11,6 +11,12 @@ recordings. One without grain is encoded the same way and gets none.
 - **It takes time.** The encode runs on the CPU at a slow preset. How long depends on
   the CPU and on the video's length and resolution.
 
+> **Encoded with 0.4.10 or earlier?** Encodes with subtitles, and those `regrain`
+> rewrote, can go silent for a while after you skip ahead: the sound was stored
+> ahead of the picture. Run `autotranscode check --fix` once (on the folder of
+> encodes, or with no paths for every encode it made) to rewrite them in step. It
+> does not encode them again, and each file keeps its name and date.
+
 ## Install
 
 On Debian or Ubuntu (x86-64 or arm64), or macOS with [Homebrew](https://brew.sh):
