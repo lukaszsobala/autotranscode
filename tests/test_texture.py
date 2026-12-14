@@ -526,7 +526,7 @@ class TestShapeByBrightness(unittest.TestCase):
         half = np.full((32, 32), 512.0, np.float32)
         blocks = [(y, x) for y in (0, 32) for x in (0, 32)]
         lost = texture.frame_sums([grainy, half, half], [base, half, half], None, blocks)
-        self.assertEqual(sorted(np.flatnonzero(lost.by_level[1])), 
+        self.assertEqual(sorted(np.flatnonzero(lost.by_level[1])),
                          [at * texture.LUMA_BINS // 1024 for at in (100, 600)])
         self.assertAlmostEqual(lost.by_level[0].sum(), lost.lost[0], delta=1)
         self.assertEqual(lost.by_level[1].sum(), lost.count[0])

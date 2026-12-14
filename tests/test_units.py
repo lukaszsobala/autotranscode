@@ -27,6 +27,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+from collections.abc import Set
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar, TypeVar
@@ -614,6 +615,7 @@ def decode_with(chain: Toolchain, codec: str, *, grain: bool = True, times: int 
         if matching:
             stack.enter_context(unittest.mock.patch.object(
                 verify, "_frame_sums", return_value=["0, 0, 0, 1, 100, same"]))
+        argv: list[str] = []
         for _ in range(times):
             argv = verify.decode_args(chain, Path("/x.mkv"), grain=grain)
     return argv
@@ -2494,7 +2496,9 @@ class TestToolchainVersions(unittest.TestCase):
     def test_the_manifest_is_complete(self):
         pins = versions.load()
         bootstrap = (Path(__file__).parent.parent / "scripts" / "bootstrap.sh").read_text()
-        stages = re.search(r"all=\((deps [^)]*)\)", bootstrap).group(1).split()
+        listed = re.search(r"all=\((deps [^)]*)\)", bootstrap)
+        assert listed is not None, "bootstrap.sh lists no stages"
+        stages = listed.group(1).split()
         for name, pin in pins.items():
             self.assertIn(pin.stage, stages, name)
         # Every tool versions.py reads has a pin; zimg is only built for VapourSynth.
@@ -2614,13 +2618,18 @@ class TestToolchainVersions(unittest.TestCase):
         script = Path(__file__).parent.parent / "scripts" / "bootstrap.sh"
         with tempfile.TemporaryDirectory() as tmp:
             # A PATH with what the script runs before its stages, and no apt-get.
+            tools_here = {}
             for name in ("awk", "bash", "cut", "dirname", "nproc", "uname"):
-                (Path(tmp) / name).symlink_to(shutil.which(name))
+                found = shutil.which(name)
+                assert found is not None, f"{name} is not on PATH"
+                tools_here[name] = found
+                (Path(tmp) / name).symlink_to(found)
             # find_python finds none here, so every stage named is run.
             env = {"PATH": tmp, "HOME": tmp}
-            deps = subprocess.run([shutil.which("bash"), str(script), "deps"],
+            bash = tools_here["bash"]
+            deps = subprocess.run([bash, str(script), "deps"],
                                   capture_output=True, text=True, env=env)
-            verify = subprocess.run([shutil.which("bash"), str(script), "verify"],
+            verify = subprocess.run([bash, str(script), "verify"],
                                     capture_output=True, text=True, env=env)
         self.assertEqual(deps.returncode, 1)
         self.assertIn("the deps stage installs with apt-get", deps.stderr)
@@ -4822,13 +4831,13 @@ class TestStopAfterTheEncode(unittest.TestCase):
                     unittest.mock.patch.object(grain, "measure", return_value=denoised), \
                     unittest.mock.patch.object(pipeline, "_keep_scenes") as keep:
                 self.cfg.grain.denoise_before_encode = first
-                self.cfg.encode.crf = 29.0
+                self.cfg.encode.crf = 29
                 self.grain.side_effect = KeyboardInterrupt
                 with self.assertRaises(KeyboardInterrupt):
                     self._run()
                 before = " ".join(encode.svt_params(self.info, self.cfg, make_chain()))
                 self.cfg.grain.denoise_before_encode = not first
-                self.cfg.encode.crf = 31.0
+                self.cfg.encode.crf = 31
                 self.grain.side_effect = lambda _read, base, *_args: (base, None)
                 record = self._run()
                 self.assertEqual(record.denoise, "hqdn3d=1:1:6:6" if first else "")
@@ -5715,7 +5724,9 @@ class TestSceneCalibration(unittest.TestCase):
         self.assertAlmostEqual(scenegrain.shrink(0.03, 0.05, 10_000), 0.05, places=2)
 
     def energies(self, frames: int, wanted: float, under: float, added: float):
-        return scenegrain.Energies(frames, (wanted,) * 3, (under,) * 3, (under + added,) * 3)
+        grainy = under + added
+        return scenegrain.Energies(frames, (wanted, wanted, wanted), (under, under, under),
+                                   (grainy, grainy, grainy))
 
     def test_the_film_factor_weighs_every_measured_frame_alike(self):
         found = {0: self.energies(4, 10.0, 1.0, 9.0), 1: self.energies(12, 10.0, 1.0, 36.0)}
@@ -6015,7 +6026,7 @@ class TestSvtfgDependency(unittest.TestCase):
 class TestHardwareDecode(unittest.TestCase):
     """Hardware decoders beyond Rockchip's, each kept only where it matches software."""
 
-    def sums(self, wrong: set[str] = frozenset(), broken: set[str] = frozenset()):
+    def sums(self, wrong: Set[str] = frozenset(), broken: Set[str] = frozenset()):
         calls: list[list[str]] = []
 
         def fake(chain, path, decode, start, pix_fmt):
@@ -6214,7 +6225,8 @@ class TestHardwareDecode(unittest.TestCase):
 
     def test_a_failure_in_software_or_during_a_stop_is_not_retried(self):
         failure = CommandError(["ffmpeg"], 1, "No space left on device")
-        for kwargs in ({"hardware": ()}, {"stopped": True}):
+        cases: tuple[dict[str, Any], ...] = ({"hardware": ()}, {"stopped": True})
+        for kwargs in cases:
             with self.assertRaises(CommandError):
                 self.fall_back(failure, **kwargs)
             self.assertEqual(len(self.tried), 1, kwargs)
@@ -6356,10 +6368,10 @@ class TestHardwareDecode(unittest.TestCase):
             with unittest.mock.patch.object(tools, "_capture", return_value=said):
                 self.assertEqual(tools._vulkan_video("ffmpeg"), expected)
 
-    def chain_with(self, setting: str, hwaccels: set[str], devices: set[str] = frozenset(),
-                   rkmpp: set[str] = frozenset(),
-                   opens: set[str] = frozenset(config.HARDWARE_DECODERS),
-                   vulkan: set[str] = frozenset(), intel: bool = True) -> tuple[str, ...]:
+    def chain_with(self, setting: str, hwaccels: set[str], devices: Set[str] = frozenset(),
+                   rkmpp: Set[str] = frozenset(),
+                   opens: Set[str] = frozenset(config.HARDWARE_DECODERS),
+                   vulkan: Set[str] = frozenset(), intel: bool = True) -> tuple[str, ...]:
         chain = make_chain(hwaccels=hwaccels, rkmpp_decoders=set(rkmpp),
                            vulkan_codecs=set(vulkan), vulkan_intel=intel)
         with tempfile.TemporaryDirectory() as tmp:
@@ -6445,7 +6457,7 @@ class TestRegrain(unittest.TestCase):
         work.assert_not_called()
 
     @staticmethod
-    def _remux(found, film, aspect="", rest=Path("/rest.mkv")):
+    def _remux(found, film, aspect="", rest: Path | None = Path("/rest.mkv")):
         return regrain.remux_command(make_chain(), rest, found, film, Path("/new.mkv"),
                                      Path("/base.mkv"), aspect, Path("/o.part"))
 
@@ -6786,6 +6798,7 @@ class TestStagedRegrain(unittest.TestCase):
         grain = patches.pop("film_grain", (work / "grainy.mkv", work / "grain.tbl"))
         defaults.pop("film_grain", None)
         with contextlib.ExitStack() as stack:
+            how: dict[str, Any]
             for name, value in defaults.items():
                 how = ({"side_effect": value} if isinstance(value, BaseException)
                        else {"return_value": value})
@@ -6918,11 +6931,14 @@ class TestRegrainScenes(unittest.TestCase):
                  "frames": 1, "grain": "not this"}
         text = cuts.attachment_text([0, 12], 30, "svtfg abc", about)
         kept = cuts.parse(text, 30)
+        assert kept is not None
         self.assertEqual((kept.starts, kept.grain), ([0, 12], "svtfg abc"))
         # Its own keys are never overwritten by the notes.
         self.assertEqual(kept.about, {"encode": {"svt_params": "--preset 4"},
                                       "calibration": {"film": [1.2]}})
-        self.assertEqual(cuts.parse(cuts.attachment_text([0], 5), 5).about, {})
+        bare = cuts.parse(cuts.attachment_text([0], 5), 5)
+        assert bare is not None
+        self.assertEqual(bare.about, {})
 
     def test_a_regrain_keeps_the_encode_and_replaces_the_calibration(self):
         old = cuts.attachment_text([0, 12], 30, "svtfg old", {
@@ -6931,7 +6947,7 @@ class TestRegrainScenes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertNotIn("calibration", regrain.notes(old, Path(tmp)))
             grain.keep_calibration(Path(tmp), (2.6, 1.0, 1.0), True, (2.6, 1.0, 1.0))
-            notes = regrain.notes(old, Path(tmp))
+            notes: dict[str, Any] = regrain.notes(old, Path(tmp))
         self.assertEqual(notes["encode"], {"svt_params": "--crf 29"})
         self.assertEqual(notes["source"], {"name": "s.mkv"})
         self.assertEqual(notes["calibration"]["film"], [2.6, 1.0, 1.0])
@@ -6943,7 +6959,7 @@ class TestRegrainScenes(unittest.TestCase):
         argv = encode.build_command(info, Path("/o.mkv"), make_chain(), config.Config(),
                                     Path("/w"))
         with tempfile.TemporaryDirectory() as tmp:
-            notes = pipeline.film_notes(info, argv, make_chain(), Path(tmp))
+            notes: dict[str, Any] = pipeline.film_notes(info, argv, make_chain(), Path(tmp))
             self.assertNotIn("calibration", notes)
             grain.keep_calibration(Path(tmp), (0.9, 1.0, 1.0), True, (0.9, 1.0, 1.0))
             self.assertIn("calibration",
@@ -7001,8 +7017,10 @@ class TestSvtEstimate(unittest.TestCase):
         return grain.estimate_with_svt(make_info(), make_chain(), config.Config(), work)
 
     def test_a_failed_encode_or_read_is_an_error(self):
-        for how in ({"exit_code": 1}, {"frames": {"side_effect": CommandError(["x"], 1, "y")}},
-                    {"frames": {"side_effect": OSError("y")}}):
+        cases: tuple[dict[str, Any], ...] = (
+            {"exit_code": 1}, {"frames": {"side_effect": CommandError(["x"], 1, "y")}},
+            {"frames": {"side_effect": OSError("y")}})
+        for how in cases:
             with self.subTest(how), self.assertRaises(grain.EstimateFailed):
                 self._estimate(self._svt, **how)
 
