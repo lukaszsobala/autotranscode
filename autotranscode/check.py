@@ -485,9 +485,15 @@ def _fix(path: Path, chain: Toolchain, cfg: Config, ledger: Ledger) -> Verdict:
 
 def targets(inputs: list[Path], ledger: Ledger) -> list[Path]:
     """The Matroska files among `inputs` and in their folders; none: every finished
-    encode in the ledger."""
+    encode in the ledger, where it was written. One moved since is not found
+    there: those are counted in a warning, which says to name their folders."""
     if not inputs:
-        return sorted(path for path in ledger.outputs() if path.is_file())
+        recorded = ledger.outputs()
+        found = sorted(path for path in recorded if path.is_file())
+        if gone := len(recorded) - len(found):
+            log.warning("%d finished encode(s) are no longer where they were written; if "
+                        "they were moved, name the folders that hold them", gone)
+        return found
     found: list[Path] = []
     for item in inputs:
         item = item.expanduser()

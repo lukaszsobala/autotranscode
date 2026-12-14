@@ -456,7 +456,12 @@ class TestTargets(unittest.TestCase):
                           Record("/src/F.mkv", "done", output=str(root / "F.av1.mkv")))
             ledger.record(Path("/src/G.mkv"),
                           Record("/src/G.mkv", "done", output=str(root / "gone.mkv")))
-            self.assertEqual(check.targets([], ledger), [(root / "F.av1.mkv").resolve()])
+            with self.assertLogs(util.log, "WARNING") as logs:
+                found = check.targets([], ledger)
+            self.assertEqual(found, [(root / "F.av1.mkv").resolve()])
+            # The one moved since is not found, but it is not passed over unsaid.
+            self.assertIn("1 finished encode(s) are no longer where they were written",
+                          logs.output[0])
 
 
 if __name__ == "__main__":

@@ -13,9 +13,10 @@ recordings. One without grain is encoded the same way and gets none.
 
 > **Encoded with 0.4.10 or earlier?** Encodes with subtitles, and those `regrain`
 > rewrote, can go silent for a while after you skip ahead: the sound was stored
-> ahead of the picture. Run `autotranscode check --fix` once (on the folder of
-> encodes, or with no paths for every encode it made) to rewrite them in step. It
-> does not encode them again, and each file keeps its name and date.
+> ahead of the picture. Run `autotranscode check --fix` once on the folders that
+> hold your encodes to rewrite them in step. (With no folders it looks for each
+> encode where it was written, and misses any you have moved since.) It does not
+> encode them again, and each file keeps its name and date.
 
 ## Install
 

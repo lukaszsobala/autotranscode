@@ -176,7 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check_cmd.add_argument("inputs", nargs="*", type=Path,
                            help="Matroska files, or folders of them (default: every "
-                                "finished encode in the ledger)")
+                                "finished encode in the ledger, where it was written; "
+                                "name the folders of any moved since)")
     check_cmd.add_argument("--fix", action="store_true",
                            help="write again in step the files whose sound runs ahead: "
                                 "the same tracks and packets, the date kept")
