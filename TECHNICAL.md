@@ -68,6 +68,24 @@ puts it back with `-itsoffset` (30 of those 397 files have one, the longest
 Opus track they described the DTS-HD MA track it replaced, and Jellyfin showed
 its 3.9 Mb/s. Copied tracks keep theirs.
 
+**The sound in step with the picture.** The mux opens the source twice: once
+for the audio, chapters and tags, and again for the subtitles and attachments.
+ffmpeg 8 reads ahead only the input a track of the output still waits on. With
+the subtitles read beside the audio, a quiet stretch in the subtitles had it read
+the source alone, the audio piling up while the encode's video stood still, and
+after 10 s (`max_interleave_delta`) the muxer wrote the audio without it. One
+film had 57 such stretches, the audio up to 108 s ahead of its picture, as long
+as its subtitles were quiet; an attachment, which never sends a packet, waits all
+film long, and `regrain`'s remux, with the scene list among the attachments, put
+the whole film's sound before its picture. Every packet was there, but a player
+that seeks lands on a picture whose sound it has already passed, and plays it
+silent until it catches up. Read from an input of their own, the sparse tracks
+are the ones ffmpeg reads ahead for, and the audio and video keep step (at most
+0.0 s apart in the same films). `regrain` does the same, and `autotranscode
+repair` finds and rewrites files made before 0.4.11: it measures how far each
+file's sound runs ahead, and over 2 s writes it again from three openings of
+itself, checking that every track's packets are the same before it replaces it.
+
 ### Interlaced sources
 
 Combing encoded into AV1 stays: players deinterlace MPEG-2 and H.264 flagged

@@ -45,6 +45,7 @@ was.
 | `sample` | Encode a few random minutes of a few files, to judge the settings before a long run |
 | `verify SOURCE ENCODED` | Score an encode against its source, with snapshots of the worst frames |
 | `regrain` | Give finished encodes the current grain without encoding them again |
+| `repair` | Fix encodes whose sound drops out after skipping ahead: those with subtitles made by 0.4.10 or earlier, and regrained ones (`--check` only lists them) |
 | `clean` | Remove work no run will use again (`--dry-run` lists it) |
 | `update` | Install a newer release, after the video in progress if a run is going |
 
