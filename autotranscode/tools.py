@@ -270,9 +270,11 @@ def _big_cores(cpus: Path = Path("/sys/devices/system/cpu")) -> str:
     all of them. Only cores this process may run on: taskset refuses any other,
     and a container or service limited to some cores would fail every measurement.
     """
+    # Not on every system (macOS has none): looked up, not named.
+    affinity = getattr(os, "sched_getaffinity", None)
     try:
-        allowed = os.sched_getaffinity(0)
-    except (AttributeError, OSError):
+        allowed = affinity(0) if affinity else None
+    except OSError:
         allowed = None
     capacity: dict[int, int] = {}
     for path in cpus.glob("cpu[0-9]*/cpu_capacity"):

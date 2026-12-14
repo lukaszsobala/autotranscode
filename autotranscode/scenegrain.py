@@ -467,6 +467,8 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
     from . import texture
 
     width, height = size[0] // 2 * 2, size[1] // 2 * 2
+    source_times: list[float] = []
+    source_origin = 0.0
     if source is not None:
         source_times = frame_times(chain, source)
         if len(source_times) != len(stream.times):

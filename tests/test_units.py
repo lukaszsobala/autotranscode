@@ -601,6 +601,11 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def allowed_cores(cores: set[int]):
+    """os.sched_getaffinity answering `cores`, also where it does not exist (macOS)."""
+    return unittest.mock.patch.object(os, "sched_getaffinity", create=True, return_value=cores)
+
+
 def decode_with(chain: Toolchain, codec: str, *, grain: bool = True, times: int = 1,
                 matching: bool = True, width: int = 1920,
                 pix_fmt: str = "yuv420p") -> list[str]:
@@ -3725,7 +3730,7 @@ class TestWorkers(unittest.TestCase):
     def test_the_count_reaches_av1an(self):
         cfg = config.Config()
         with unittest.mock.patch.object(encode, "available_memory", return_value=0), \
-                unittest.mock.patch.object(os, "sched_getaffinity", return_value=set(range(12))):
+                allowed_cores(set(range(12))):
             argv = encode.build_command(make_info(), Path("/o.mkv"), make_chain(), cfg, Path("/t"))
         self.assertEqual(argv[argv.index("-w") + 1], "2")
 
@@ -3783,12 +3788,12 @@ class TestInsideAContainer(unittest.TestCase):
     def test_big_cores_are_only_those_this_process_may_use(self):
         with tempfile.TemporaryDirectory() as tmp:
             cpus = self._cpus(Path(tmp), [414] * 4 + [1024] * 4)
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+            with allowed_cores(set(range(8))):
                 self.assertEqual(tools._big_cores(cpus), "4,5,6,7")
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value={0, 1, 6, 7}):
+            with allowed_cores({0, 1, 6, 7}):
                 self.assertEqual(tools._big_cores(cpus), "6,7")
             # Limited to one kind of core: nothing to choose between.
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value={4, 5}):
+            with allowed_cores({4, 5}):
                 self.assertEqual(tools._big_cores(cpus), "")
 
     def test_cores_close_in_speed_are_all_used(self):
@@ -3796,13 +3801,13 @@ class TestInsideAContainer(unittest.TestCase):
         # other two, and the E-cores have two-thirds of their capacity.
         with tempfile.TemporaryDirectory() as tmp:
             cpus = self._cpus(Path(tmp), [1005, 1024, 1005, 1024, 676, 676, 676, 676])
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+            with allowed_cores(set(range(8))):
                 self.assertEqual(tools._big_cores(cpus), "")
 
     def test_big_cores_need_not_be_exactly_equal(self):
         with tempfile.TemporaryDirectory() as tmp:
             cpus = self._cpus(Path(tmp), [414] * 4 + [1024, 1024, 981, 981])
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+            with allowed_cores(set(range(8))):
                 self.assertEqual(tools._big_cores(cpus), "4,5,6,7")
 
 

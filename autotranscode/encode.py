@@ -313,9 +313,11 @@ def workers(
     if cfg.machine.workers > 0:
         return cfg.machine.workers
     if cores is None:
+        # Not on every system (macOS has none): looked up, not named.
+        affinity = getattr(os, "sched_getaffinity", None)
         try:
-            cores = len(os.sched_getaffinity(0))
-        except (AttributeError, OSError):
+            cores = len(affinity(0)) if affinity else os.cpu_count() or 1
+        except OSError:
             cores = os.cpu_count() or 1
     count = max(1, cores // CORES_PER_WORKER)
     memory = available_memory() if memory is None else memory

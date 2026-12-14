@@ -165,10 +165,9 @@ class Ledger:
     def _put_aside(self) -> None:
         """Keep a state file that could not be read: it may be one comma short of
         every film done so far, and saving over it lost them all."""
-        for n in itertools.count(1):
-            aside = self.path.with_name(f"{self.path.name}.unreadable{n if n > 1 else ''}")
-            if not aside.exists():
-                break
+        names = (self.path.with_name(f"{self.path.name}.unreadable{n if n > 1 else ''}")
+                 for n in itertools.count(1))
+        aside = next(name for name in names if not name.exists())
         os.replace(self.path, aside)
         self._unreadable = False
         log.warning("the state file that could not be read is kept as %s; repair it and put "

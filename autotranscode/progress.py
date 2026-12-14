@@ -172,8 +172,10 @@ RATE = re.compile(r"(?P<value>[\d.]+) *(?P<unit>fps|s/fr)")
 
 def frames_per_second(rate: str) -> float | None:
     found = RATE.search(rate)
+    if found is None:
+        return None
     try:
-        value = float(found["value"]) if found else 0.0
+        value = float(found["value"])
     except ValueError:
         return None
     if value <= 0:
