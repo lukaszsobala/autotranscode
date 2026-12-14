@@ -1113,11 +1113,13 @@ class TestStopAndResume(unittest.TestCase):
             raise KeyboardInterrupt
 
         self._stub_encode(encoded)
-        # Python 3.14's shutil tries copy_file_range before sendfile; keep it to the
-        # one this patches.
+        # shutil copies with fcopyfile on macOS, and Python 3.14's tries
+        # copy_file_range before sendfile on Linux: keep it to the one this patches.
         with unittest.mock.patch.object(pipeline.mux, "mux", fake_mux), \
                 unittest.mock.patch("os.rename", across_filesystems), \
-                unittest.mock.patch("os.sendfile", half_then_stop), \
+                unittest.mock.patch("os.sendfile", half_then_stop, create=True), \
+                unittest.mock.patch("shutil._HAS_FCOPYFILE", False, create=True), \
+                unittest.mock.patch("shutil._USE_CP_SENDFILE", True, create=True), \
                 unittest.mock.patch("shutil._USE_CP_COPY_FILE_RANGE", False, create=True), \
                 self.assertRaises(KeyboardInterrupt):
             pipeline.process_one(self.source, make_chain(), self.cfg)
@@ -5159,6 +5161,20 @@ class TestClean(unittest.TestCase):
         self.assertFalse(self._plan()[work].remove, "without the library, the root is unknown")
         self.assertTrue(self._plan(source)[work].remove)
 
+    def test_a_library_named_through_a_link_still_finds_its_output(self):
+        # A work directory records its source resolved; the library may be named
+        # through a link, as anything under macOS's /var is.
+        self.cfg.output.directory = str(self.root / "out")
+        link = self.root / "linked-library"
+        link.symlink_to(self.library)
+        source = link / self._film().name
+        work = self._work(source)
+        (self.root / "out").mkdir()
+        (self.root / "out" / f"Film{self.cfg.output.suffix}.mkv").write_bytes(b"o")
+        entries = clean.plan(self.cfg, self.chain, self.ledger, [source],
+                             pipeline.library_roots([link]))
+        self.assertTrue({entry.path: entry for entry in entries}[work].remove)
+
     def test_partial_outputs_are_removed(self):
         source = self._film()
         part = pipeline.output_for(source, self.cfg)
@@ -6443,7 +6459,7 @@ class TestRegrain(unittest.TestCase):
         found, strangers = regrain.targets([self.out / "B.av1.mkv", self.root / "x.mkv"],
                                            self.ledger)
         self.assertEqual(([t.source for t in found], strangers),
-                         ([Path("/lib/B.mkv")], [self.root / "x.mkv"]))
+                         ([Path("/lib/B.mkv")], [(self.root / "x.mkv").resolve()]))
 
     def test_no_inputs_means_every_finished_film(self):
         found, _ = regrain.targets([], self.ledger)

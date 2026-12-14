@@ -212,7 +212,12 @@ def _output(source: Path, cfg: Config, roots: Sequence[Path]) -> Path | None:
     the guess could be another film of the same name."""
     absolute = source.expanduser().absolute()
     if cfg.output.directory and not any(absolute.is_relative_to(root) for root in roots):
-        return None
+        # A source from a work directory is recorded resolved, and the library may be
+        # named through a link (macOS's /var and /tmp are): its root, resolved alike.
+        resolved = [root.resolve() for root in roots]
+        if not any(absolute.is_relative_to(root) for root in resolved):
+            return None
+        roots = resolved
     return pipeline.output_for(source, cfg, roots)
 
 
