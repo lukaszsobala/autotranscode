@@ -11,6 +11,13 @@ recordings. One without grain is encoded the same way and gets none.
 - **It takes time.** The encode runs on the CPU at a slow preset. How long depends on
   the CPU and on the video's length and resolution.
 
+> **Encoded with 0.4.10 or earlier?** Encodes with subtitles, and those `regrain`
+> rewrote, can go silent for a while after you skip ahead: the sound was stored
+> ahead of the picture. Run `autotranscode check --fix` once on the folders that
+> hold your encodes to rewrite them in step. (With no folders it looks for each
+> encode where it was written, and misses any you have moved since.) It does not
+> encode them again, and each file keeps its name and date.
+
 ## Install
 
 On Debian or Ubuntu (x86-64 or arm64), or macOS with [Homebrew](https://brew.sh):
@@ -45,6 +52,7 @@ was.
 | `sample` | Encode a few random minutes of a few files, to judge the settings before a long run |
 | `verify SOURCE ENCODED` | Score an encode against its source, with snapshots of the worst frames |
 | `regrain` | Give finished encodes the current grain without encoding them again |
+| `check` | Read finished encodes through for damage: sound that drops out after skipping ahead (encodes with subtitles made by 0.4.10 or earlier, and regrained ones), and holes or tracks cut short that the source has not. `--fix` puts the sound back in step; `run` checks each new encode the same way |
 | `clean` | Remove work no run will use again (`--dry-run` lists it) |
 | `update` | Install a newer release, after the video in progress if a run is going |
 

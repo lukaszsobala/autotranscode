@@ -30,6 +30,7 @@ from pathlib import Path
 
 from . import (
     __version__,
+    check,
     cuts,
     encode,
     essential,
@@ -258,6 +259,12 @@ def stop_signals() -> Iterator[StopRequest]:
             signal.signal(sig, handler)
 
 
+# What macOS leaves beside each file it copies to a disk without its metadata:
+# "._Video.mkv", 4 KB of Finder data, which ffprobe cannot read. Left out of a
+# folder's videos, so it is not a failure in every run.
+APPLEDOUBLE = "._"
+
+
 def discover(inputs: list[Path], cfg: Config) -> list[Path]:
     """Expand files, directories and .txt lists into a sorted list of media files."""
     extensions = {ext.lower() for ext in cfg.library.extensions}
@@ -270,6 +277,7 @@ def discover(inputs: list[Path], cfg: Config) -> list[Path]:
             found += [
                 p for p in sorted(entry.glob(pattern))
                 if p.is_file() and p.suffix.lower() in extensions
+                and not p.name.startswith(APPLEDOUBLE)
             ]
         elif entry.suffix.lower() == ".txt":
             for line in entry.read_text(encoding="utf-8").splitlines():
@@ -1038,6 +1046,7 @@ def _transcode(
     mux.mux(video, read, muxed, chain, cfg)
     _keep_scenes(scene_list, muxed, chain, work, grain_method(grain_cfg, chain),
                  film_notes(info, argv, chain, work))
+    damaged = _damaged(muxed, read.path, chain)
 
     output_bytes = muxed.stat().st_size
     reason = watch.shortfall(cfg, info.size_bytes, output_bytes)
@@ -1047,7 +1056,7 @@ def _transcode(
         _cleanup(work, cfg, table)
         raise NoSaving(f"came out {reason}", settings_key(cfg, chain))
 
-    whole = cfg.output.replace_source and _whole(muxed, info, chain)
+    whole = cfg.output.replace_source and not damaged and _whole(muxed, info, chain)
 
     # Checked again now, not only before the encode: hours have passed, and another
     # run or a copy by hand may have put a file under this name since.
@@ -1097,8 +1106,9 @@ def _transcode(
     )
 
     if cfg.output.replace_source and not whole:
-        log.warning("  source kept, though output.replace_source is on: the output could "
-                    "not be confirmed to be as long as the source")
+        log.warning("  source kept, though output.replace_source is on: %s",
+                    damaged or "the output could not be confirmed to be as long as the "
+                               "source")
     elif cfg.output.replace_source:
         source.unlink()
         log.info("  source deleted (output.replace_source is on)")
@@ -1116,6 +1126,22 @@ def _transcode(
         seconds=elapsed,
         finished_at=dt.datetime.now().isoformat(timespec="seconds"),
     )
+
+
+def _damaged(output: Path, source: Path, chain: Toolchain) -> str | None:
+    """Why the new `output` of `source` should not take the source's place, if it
+    should not: damage the source has not, holes or tracks cut short
+    (check.after_mux, which also writes it again in place if its sound runs ahead
+    of its picture), or that it could not be read through. It is kept all the
+    same."""
+    try:
+        if check.after_mux(chain, output, source):
+            return "the output has damage the source has not"
+    except (CommandError, OSError, ValueError) as exc:
+        detail = exc.stderr.strip()[-300:] if isinstance(exc, CommandError) else str(exc)
+        log.warning("  the new file could not be checked: %s", detail)
+        return "the output could not be checked"
+    return None
 
 
 # How much shorter or longer than its source an output may be and the source still be

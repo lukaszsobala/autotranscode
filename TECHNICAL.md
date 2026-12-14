@@ -68,6 +68,37 @@ puts it back with `-itsoffset` (30 of those 397 files have one, the longest
 Opus track they described the DTS-HD MA track it replaced, and Jellyfin showed
 its 3.9 Mb/s. Copied tracks keep theirs.
 
+**The sound in step with the picture.** The mux opens the source twice: once
+for the audio, chapters and tags, and again for the subtitles and attachments.
+ffmpeg 8 reads ahead only the input a track of the output still waits on. With
+the subtitles read beside the audio, a quiet stretch in the subtitles had it read
+the source alone, the audio piling up while the encode's video stood still, and
+after 10 s (`max_interleave_delta`) the muxer wrote the audio without it, ahead
+of its picture by as long as the subtitles stayed quiet, minutes at a time in a
+video with sparse subtitles; an attachment, which never sends a packet, waits all
+video long, and `regrain`'s remux, with the scene list among the attachments, put
+the whole video's sound before its picture. Every packet was there, but a player
+that seeks lands on a picture whose sound it has already passed, and plays it
+silent until it catches up. Read from an input of their own, the sparse tracks
+are the ones ffmpeg reads ahead for, and the audio and video keep step (at most
+0.0 s apart). `regrain` does the same.
+
+**Checking a finished file.** `autotranscode check` reads each file's packets
+through once. It measures how far the sound runs ahead of the picture, and with
+`--fix` writes a file over 2 s ahead again from three openings of itself,
+checking that every track's packets are the same before it replaces it. The
+same pass finds holes, a second of sound or two of picture with no packets, a
+track with no packets at all, and a sound track or the picture that ends well
+before the rest: damage no remux puts right. A source can have it too, a gap in
+its sound or a track that ends early, so the source is read through as well
+when something turns up, and only what the source has not got counts: in the
+same track (sound tracks counted in order, as the mux carries them), and no
+smaller there. `run` checks each new encode before it is
+kept, and leaves the source in place, though `output.replace_source` is on, when
+the encode has damage of its own. `check --fix` and `regrain` hold the video with
+a lock on the file itself (`flock`) from their first look until the new file is
+in its place, so neither writes over the other's.
+
 ### Interlaced sources
 
 Combing encoded into AV1 stays: players deinterlace MPEG-2 and H.264 flagged
@@ -1169,8 +1200,10 @@ whatever is already installed at those versions; `--force` installs it anyway.
 | mkvtoolnix, Python 3.11+ | apt | Homebrew |
 | numpy | `pip install -e .`, or a run installs it into the venv | the same |
 
-On macOS, Homebrew's ffmpeg puts its own SVT-AV1 on `PATH`; set
-`paths.svtav1encapp` to the pinned build. Tools not on `PATH` go in `[paths]`.
+On macOS, L-SMASH-Works and grav1synth build against Homebrew's `ffmpeg@8`:
+neither builds against FFmpeg 9, which Homebrew's `ffmpeg` now is. That FFmpeg
+puts its own SVT-AV1 on `PATH`; set `paths.svtav1encapp` to the pinned build.
+Tools not on `PATH` go in `[paths]`.
 
 On another Linux distribution, use [Docker](README.md#docker). The script can be
 tried there, but may need work by hand: install what `./scripts/bootstrap.sh

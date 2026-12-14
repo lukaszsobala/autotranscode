@@ -199,6 +199,7 @@ class MediaInfo:
 
     audio: list[Stream] = field(default_factory=list)
     subtitles: list[Stream] = field(default_factory=list)
+    attachments: int = 0   # fonts for ASS subtitles, mostly
 
     @property
     def interlaced(self) -> bool:
@@ -538,4 +539,5 @@ def probe(path: Path, chain: Toolchain) -> MediaInfo:
         content_light=content_light,
         audio=[_stream(s) for s in streams if s.get("codec_type") == "audio"],
         subtitles=[_stream(s) for s in streams if s.get("codec_type") == "subtitle"],
+        attachments=sum(s.get("codec_type") == "attachment" for s in streams),
     )

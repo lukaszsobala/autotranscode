@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import (
     __version__,
+    check,
     clean,
     config,
     encode,
@@ -165,6 +166,21 @@ def build_parser() -> argparse.ArgumentParser:
                              help="list the encodes and their sources, change nothing")
     regrain_cmd.add_argument("--force", action="store_true",
                              help="also encodes whose grain the current method made already")
+
+    check_cmd = sub.add_parser(
+        "check",
+        help="read finished encodes through and say what is wrong with them: sound "
+             "stored ahead of its picture, which drops out after a seek (in videos with "
+             "subtitles made up to 0.4.10, and regrained ones), and holes or tracks cut "
+             "short, compared with the source",
+    )
+    check_cmd.add_argument("inputs", nargs="*", type=Path,
+                           help="Matroska files, or folders of them (default: every "
+                                "finished encode in the ledger, where it was written; "
+                                "name the folders of any moved since)")
+    check_cmd.add_argument("--fix", action="store_true",
+                           help="write again in step the files whose sound runs ahead: "
+                                "the same tracks and packets, the date kept")
 
     sub.add_parser("doctor", help="check that the required tools are present and capable")
 
@@ -538,6 +554,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "plan":
         return cmd_plan(args.inputs, cfg, chain)
+
+    if args.command == "check":
+        return check.main(cfg, chain, args.inputs, fix=args.fix)
 
     if args.command == "regrain":
         if not args.dry_run:

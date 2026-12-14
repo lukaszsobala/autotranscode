@@ -33,6 +33,20 @@ WASTEFUL_AUDIO = {"truehd", "dts", "pcm_s16le", "pcm_s24le", "pcm_bluray", "mlp"
 # after the whole video encode has been paid for.
 OPUS_LAYOUTS = {"5.1(side)": "5.1", "5.0(side)": "5.0", "quad(side)": "quad"}
 
+# The input the subtitles and attachments are read from: the source opened a second
+# time. Read from the same input as the audio, they left the sound written far
+# ahead of the picture. ffmpeg reads ahead only the input a track still waits on:
+# while a subtitle track had nothing to show, it read the source alone, its audio
+# piling up while the encode's video stood still, and after 10 s
+# (max_interleave_delta) the muxer wrote the audio without it, ahead of its
+# picture by as long as the subtitles stayed quiet; a player that seeks
+# lands on a picture whose sound it has already passed, and stays silent until it
+# catches up. An attachment, which never sends a packet, waits all video long: with
+# one mapped from the audio's input, the whole video's sound came before its
+# picture. Read from an input of their own, these are what ffmpeg reads ahead for,
+# and the audio and the video keep step.
+SUBTITLE_INPUT = 2
+
 # How much of the source `rehearse` muxes before the encode.
 REHEARSAL_SECONDS = 5
 # Progress on stdout, twice a second, for mux_until to stop the rehearsal by.
@@ -114,7 +128,7 @@ def _subtitle_args(info: MediaInfo, cfg: Config) -> tuple[list[str], list[str]]:
     maps: list[str] = []
     codecs: list[str] = ["-c:s", "copy"] if kept else []
     for out, (position, stream) in enumerate(kept):
-        maps += ["-map", f"1:s:{position}"]
+        maps += ["-map", f"{SUBTITLE_INPUT}:s:{position}"]
         if (target := MKV_SUBTITLE_CONVERSIONS.get(stream.codec)) is not None:
             codecs += [f"-c:s:{out}", target]
     return maps, codecs
@@ -133,7 +147,8 @@ def display_aspect(info: MediaInfo) -> str:
 def build_command(
     video: Path, info: MediaInfo, output: Path, chain: Toolchain, cfg: Config
 ) -> list[str]:
-    """Mux the encoded video (input 0) with everything else from the source (input 1)."""
+    """Mux the encoded video (input 0) with everything else from the source (input 1,
+    and input 2 for the subtitles and attachments: see SUBTITLE_INPUT)."""
     sub_maps, sub_codec = _subtitle_args(info, cfg)
     argv = [chain.ffmpeg, "-hide_banner", "-v", "warning", "-y"]
     if info.video_start:
@@ -143,17 +158,17 @@ def build_command(
         # so it is right whether or not keep_source_timing gave the encode the
         # source's own frame times, which already include the gap.
         argv += ["-itsoffset", f"{info.video_start:.6f}"]
-    argv += [
-        "-i", str(video),
-        "-i", str(info.path),
-        "-map", "0:v:0",
-    ]
+    argv += ["-i", str(video), "-i", str(info.path)]
+    if sub_maps or info.attachments:
+        argv += ["-i", str(info.path)]
+    argv += ["-map", "0:v:0"]
     if info.audio:
         argv += ["-map", "1:a?"]
     argv += sub_maps
     # Attachments: the fonts an ASS subtitle track is styled with. Without them
     # a player falls back to its own font, and the subtitles lose their look.
-    argv += ["-map", "1:t?"]
+    if info.attachments:
+        argv += ["-map", f"{SUBTITLE_INPUT}:t"]
     argv += ["-c:v", "copy"]
     if aspect := display_aspect(info):
         # AV1 has no pixel-shape field for ffmpeg to copy, so without this a 4:3

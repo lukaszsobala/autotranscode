@@ -42,10 +42,23 @@ from .config import Config
 from .probe import MediaInfo, probe
 from .state import Ledger, Record
 from .tools import Toolchain
-from .util import CommandError, flush, human_duration, human_size, log, run
+from .util import (
+    Busy,
+    CommandError,
+    flush,
+    holding,
+    human_duration,
+    human_size,
+    log,
+    run,
+)
 
 # Track tags a remux must carry over (a "-eng" style suffix aside).
 KEPT_TAGS = {"language", "title", "filename", "mimetype", "handler_name"}
+
+# Tracks whose packets come seldom or never: muxed from an input of their own
+# (remux_command).
+SPARSE_KINDS = {"subtitle", "data", "attachment"}
 
 # The new file may run this much longer or shorter than the old one.
 DURATION_TOLERANCE = 0.5
@@ -182,8 +195,19 @@ def remux_command(chain: Toolchain, rest: Path | None, found: list[Track], film:
         argv += ["-i", str(rest)]
     in_rest = {track.index: number
                for number, track in enumerate(t for t in found if t.index != film.index)}
+    # The subtitles and attachments (the scene list among them) from `rest`
+    # opened again, as the mux does (mux.SUBTITLE_INPUT): read with the audio,
+    # they had the audio written far ahead of the video, in videos regrained up to
+    # 0.4.10 the whole video's sound before any but its first frame of picture.
+    sparse = {track.index for track in found
+              if track.index != film.index and track.kind in SPARSE_KINDS}
+    if rest is not None and sparse:
+        argv += ["-i", str(rest)]
     for track in found:
-        argv += ["-map", "0:0" if track.index == film.index else f"2:{in_rest[track.index]}"]
+        if track.index == film.index:
+            argv += ["-map", "0:0"]
+        else:
+            argv += ["-map", f"{3 if track.index in sparse else 2}:{in_rest[track.index]}"]
     position = found.index(film)
     whole = "2" if rest is not None else "1"
     argv += ["-c", "copy", "-map_metadata", whole, "-map_chapters", whole]
@@ -379,10 +403,11 @@ def notes(text: str | None, work: Path) -> dict[str, object]:
     return kept
 
 
-def put_back(new: Path, output: Path) -> None:
-    """Write the new film `new` over `output`: copied beside it, then renamed, so
-    `output` is the old film or the new one, never half of either."""
-    part = output.with_name(output.name + PART_SUFFIX)
+def put_back(new: Path, output: Path, suffix: str = PART_SUFFIX) -> None:
+    """Write the new video `new` over `output`: copied beside it, to `output` +
+    `suffix`, then renamed, so `output` is the old video or the new one, never half
+    of either. Another writer gives its own suffix: regrain's may be in use."""
+    part = output.with_name(output.name + suffix)
     size = new.stat().st_size
     log.info("  writing the new file back, %s", human_size(size))
     try:
@@ -422,6 +447,18 @@ def regrain_one(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
         return "skipped: the output is gone"
     if not source.is_file():
         return f"skipped: its source is gone ({source})"
+    try:
+        with holding(output):
+            return _regrain(target, chain, cfg, ledger, force)
+    except Busy as exc:
+        return f"skipped: {exc}"
+
+
+def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
+             force: bool) -> str:
+    """regrain_one's work, with the video held from its first look at it until the
+    new one is in its place (util.holding)."""
+    output, source = target.output, target.source
     work = pipeline._work_dir(source, cfg)
     method = pipeline.grain_method(cfg, chain)
     # Read from the film's head alone: deciding to leave a film reads nothing more.

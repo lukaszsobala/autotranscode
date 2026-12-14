@@ -14,7 +14,7 @@ import itertools
 import json
 import os
 import tempfile
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -195,6 +195,13 @@ class Ledger:
     def record(self, source: Path, record: Record) -> None:
         with self._changing():
             self.records[_key(source)] = record
+
+    def change(self, key: str, change: Callable[[Record], Record]) -> None:
+        """Change the record filed under `key` (a key of `records`), if it is still
+        there: for a video whose source may be gone, which `record` would file anew."""
+        with self._changing():
+            if key in self.records:
+                self.records[key] = change(self.records[key])
 
     def guess(self, source: Path, settings: str | Collection[str]) -> Guess | None:
         """The estimate for `source` made with these settings, if there is one.
