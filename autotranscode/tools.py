@@ -149,6 +149,16 @@ def _find(configured: str, *places: Path) -> str | None:
     return next((str(p / configured) for p in places if (p / configured).is_file()), None)
 
 
+def _find_svtav1(configured: str) -> str | None:
+    """SvtAv1EncApp: bootstrap's build in ~/.local/bin before PATH, unless the config
+    names a path. Homebrew's ffmpeg brings Homebrew's SVT-AV1, which comes first on
+    a Mac's PATH and is seldom the tested version: `doctor` called the encoder too
+    old with the pinned one installed."""
+    if configured == "SvtAv1EncApp" and (ours := _local_bin() / configured).is_file():
+        return str(ours)
+    return _find(configured, _local_bin())
+
+
 def _cargo_bin() -> Path:
     return Path.home() / ".cargo" / "bin"
 
@@ -292,7 +302,7 @@ def detect(cfg: Config) -> Toolchain:
         ffmpeg=ffmpeg,
         ffprobe=ffprobe,
         av1an=_find(cfg.paths.av1an, _cargo_bin()),
-        svtav1encapp=_find(cfg.paths.svtav1encapp, _local_bin()),
+        svtav1encapp=_find_svtav1(cfg.paths.svtav1encapp),
         grav1synth=_find(cfg.paths.grav1synth, _cargo_bin()),
         mkvmerge=_which(cfg.paths.mkvmerge),
     )

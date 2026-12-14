@@ -1202,7 +1202,8 @@ whatever is already installed at those versions; `--force` installs it anyway.
 
 On macOS, L-SMASH-Works and grav1synth build against Homebrew's `ffmpeg@8`:
 neither builds against FFmpeg 9, which Homebrew's `ffmpeg` now is. That FFmpeg
-puts its own SVT-AV1 on `PATH`; set `paths.svtav1encapp` to the pinned build.
+puts its own SVT-AV1 on `PATH`; autotranscode takes the pinned build in
+`~/.local/bin` before it.
 Tools not on `PATH` go in `[paths]`.
 
 On another Linux distribution, use [Docker](README.md#docker). The script can be

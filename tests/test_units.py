@@ -5980,6 +5980,22 @@ class TestSvtfgDependency(unittest.TestCase):
                 # A path in the config is taken as it is, not looked for elsewhere.
                 self.assertIsNone(tools._find("/opt/av1an", tools._cargo_bin()))
 
+    def test_our_encoder_comes_before_the_one_on_path(self):
+        # Homebrew's SVT-AV1 came first on PATH, older than the pinned build that
+        # bootstrap put in ~/.local/bin.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".local" / "bin").mkdir(parents=True)
+            ours = home / ".local" / "bin" / "SvtAv1EncApp"
+            theirs = "/opt/homebrew/bin/SvtAv1EncApp"
+            with unittest.mock.patch.object(tools.shutil, "which", return_value=theirs), \
+                    unittest.mock.patch.object(tools.Path, "home", return_value=home):
+                self.assertEqual(tools._find_svtav1("SvtAv1EncApp"), theirs)
+                ours.write_text("")
+                self.assertEqual(tools._find_svtav1("SvtAv1EncApp"), str(ours))
+                # A path in the config still wins.
+                self.assertEqual(tools._find_svtav1(theirs), theirs)
+
     def test_an_unrecorded_build_is_unknown(self):
         checks = {c.pin.name: c for c in versions.check(tested_chain(svtfg_commit=""))}
         self.assertEqual(checks["svtfg"].status, "unknown")
