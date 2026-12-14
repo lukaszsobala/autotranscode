@@ -1200,8 +1200,10 @@ whatever is already installed at those versions; `--force` installs it anyway.
 | mkvtoolnix, Python 3.11+ | apt | Homebrew |
 | numpy | `pip install -e .`, or a run installs it into the venv | the same |
 
-On macOS, Homebrew's ffmpeg puts its own SVT-AV1 on `PATH`; set
-`paths.svtav1encapp` to the pinned build. Tools not on `PATH` go in `[paths]`.
+On macOS, L-SMASH-Works and grav1synth build against Homebrew's `ffmpeg@8`:
+neither builds against FFmpeg 9, which Homebrew's `ffmpeg` now is. That FFmpeg
+puts its own SVT-AV1 on `PATH`; set `paths.svtav1encapp` to the pinned build.
+Tools not on `PATH` go in `[paths]`.
 
 On another Linux distribution, use [Docker](README.md#docker). The script can be
 tried there, but may need work by hand: install what `./scripts/bootstrap.sh

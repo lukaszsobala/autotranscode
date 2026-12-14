@@ -97,9 +97,14 @@ case "$(uname -s)" in
   *) die "unsupported system: $(uname -s) (Linux and macOS only)" ;;
 esac
 
-# ffmpeg is Homebrew's, for its development headers (Av1an and grav1synth link
-# against libav*). The one autotranscode runs is jellyfin-ffmpeg, see `ffmpeg`.
-DEPS_BREW=(cmake nasm pkg-config git mkvtoolnix python@3.13 ffmpeg)
+# Homebrew's FFmpeg 8, for the development files L-SMASH-Works and grav1synth
+# build against. Not its ffmpeg, which is now FFmpeg 9: that removed
+# AVCodec.pix_fmts and AVCodecParser.split, which L-SMASH-Works reads (upstream
+# builds against its own FFmpeg fork), and grav1synth's ffmpeg crate is made for 8.
+# ffmpeg@8 is keg-only, so each of the two builds is pointed at it. The ffmpeg
+# autotranscode runs is jellyfin-ffmpeg, see `ffmpeg`.
+BREW_FFMPEG=ffmpeg@8
+DEPS_BREW=(cmake nasm pkg-config git mkvtoolnix python@3.13 "$BREW_FFMPEG")
 DEPS_APT=(
   build-essential cmake git yasm nasm pkg-config ca-certificates curl gnupg xz-utils
   autoconf automake libtool
@@ -363,18 +368,24 @@ stage_lsmash() {
   local src="$BUILD_DIR/lsmash-works"
   [[ -d $src/.git ]] \
     || git clone --depth 1 https://github.com/HomeOfAviSynthPlusEvolution/L-SMASH-Works.git "$src"
-  # Its bundled FFmpeg fork is left out: the system's FFmpeg 7 libraries build and
-  # decode frame-exact, and the fork is a large build of its own.
+  # Its bundled FFmpeg fork is left out: the system's FFmpeg 7 libraries (8 on
+  # macOS) build and decode frame-exact, and the fork is a large build of its own.
   ( cd "$src" && git fetch --depth 1 origin "$LSMASH_WORKS_COMMIT" \
     && git checkout -q FETCH_HEAD \
     && git submodule update --init --depth 1 l-smash obuparse xxHash )
   rm -rf "$src/build"
+  # On macOS, ffmpeg@8's prefix. Its FindFFMPEG looks in <prefix>/include for each
+  # directory on PATH before the ones pkg-config names, and so would take Homebrew's
+  # FFmpeg 9 from /opt/homebrew/include if that is installed (Av1an brings it).
+  local ffmpeg=()
+  [[ $OS == mac ]] && ffmpeg=(-DCMAKE_PREFIX_PATH="$(brew --prefix "$BREW_FFMPEG")")
   # Position-independent code, or the static l-smash will not link into the
   # plugin on arm64. Optional decoders off: FFmpeg decodes everything we read.
   PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" cmake -S "$src" -B "$src/build" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DBUILD_AVS_PLUGIN=OFF -DBUILD_VS_PLUGIN=ON -DENABLE_DAV1D=OFF -DENABLE_VPX=OFF \
-    -DENABLE_XML2=OFF -DENABLE_MFX=OFF -DZLIB_USE_STATIC_LIBS=OFF
+    -DENABLE_XML2=OFF -DENABLE_MFX=OFF -DZLIB_USE_STATIC_LIBS=OFF \
+    ${ffmpeg[@]+"${ffmpeg[@]}"}
   cmake --build "$src/build" -j "$JOBS"
   # Only the plugin: `cmake --install` would also drop l-smash's, obuparse's and
   # xxHash's static libraries and headers into the prefix, which nothing uses.
@@ -436,7 +447,13 @@ stage_grav1synth() {
   curl -fsSL "https://static.crates.io/crates/grav1synth/grav1synth-${GRAV1SYNTH_VERSION}.crate" \
     | tar -xz -C "$BUILD_DIR"
   patch -d "$src" -p1 < "$SCRIPT_DIR/grav1synth-${GRAV1SYNTH_VERSION}-grain-flag.patch"
-  cargo install --path "$src" --locked --force
+  # On macOS its ffmpeg crate puts Homebrew's own pkg-config directory, with
+  # FFmpeg 9, ahead of PKG_CONFIG_PATH; FFMPEG_DIR is how it is given ffmpeg@8.
+  if [[ $OS == mac ]]; then
+    FFMPEG_DIR="$(brew --prefix "$BREW_FFMPEG")" cargo install --path "$src" --locked --force
+  else
+    cargo install --path "$src" --locked --force
+  fi
   grav1synth --version || warn "grav1synth installed but --version failed"
   done_with "$src"
 }

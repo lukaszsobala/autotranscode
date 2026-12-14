@@ -111,7 +111,9 @@ stage = "vapoursynth"
 [lsmash]
 # L-SMASH-Works' VapourSynth plugin. Its tags stopped in 2023; this is the commit
 # last tested (2026-09). The plugin carries no version, so bootstrap records the
-# commit beside it, in LSMASHSource.commit.
+# commit beside it, in LSMASHSource.commit. It does not build against FFmpeg 9
+# (upstream builds against its own FFmpeg fork), so macOS builds it against
+# Homebrew's ffmpeg@8.
 version = "7e63c8400a252f4dbbeea80cc3bfec895abf12cf"
 accept = "exact"
 enforce = false
