@@ -105,6 +105,16 @@ esac
 # autotranscode runs is jellyfin-ffmpeg, see `ffmpeg`.
 BREW_FFMPEG=ffmpeg@8
 DEPS_BREW=(cmake nasm pkg-config git mkvtoolnix python@3.13 "$BREW_FFMPEG")
+# Where ffmpeg@8 is, installing it first if it is not: the two stages that need it
+# also run without `deps`, as `autotranscode update` runs them, on a Mac whose
+# deps were installed when this list still named Homebrew's ffmpeg.
+brew_ffmpeg_prefix() {
+  if ! brew list --formula "$BREW_FFMPEG" >/dev/null 2>&1; then
+    log "Installing ${BREW_FFMPEG} from Homebrew" >&2
+    brew install "$BREW_FFMPEG" >&2 || return 1
+  fi
+  brew --prefix "$BREW_FFMPEG"
+}
 DEPS_APT=(
   build-essential cmake git yasm nasm pkg-config ca-certificates curl gnupg xz-utils
   autoconf automake libtool
@@ -378,7 +388,11 @@ stage_lsmash() {
   # directory on PATH before the ones pkg-config names, and so would take Homebrew's
   # FFmpeg 9 from /opt/homebrew/include if that is installed (Av1an brings it).
   local ffmpeg=()
-  [[ $OS == mac ]] && ffmpeg=(-DCMAKE_PREFIX_PATH="$(brew --prefix "$BREW_FFMPEG")")
+  if [[ $OS == mac ]]; then
+    local keg
+    keg=$(brew_ffmpeg_prefix) || die "could not install ${BREW_FFMPEG}"
+    ffmpeg=(-DCMAKE_PREFIX_PATH="$keg")
+  fi
   # Position-independent code, or the static l-smash will not link into the
   # plugin on arm64. Optional decoders off: FFmpeg decodes everything we read.
   PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" cmake -S "$src" -B "$src/build" \
@@ -450,7 +464,9 @@ stage_grav1synth() {
   # On macOS its ffmpeg crate puts Homebrew's own pkg-config directory, with
   # FFmpeg 9, ahead of PKG_CONFIG_PATH; FFMPEG_DIR is how it is given ffmpeg@8.
   if [[ $OS == mac ]]; then
-    FFMPEG_DIR="$(brew --prefix "$BREW_FFMPEG")" cargo install --path "$src" --locked --force
+    local keg
+    keg=$(brew_ffmpeg_prefix) || die "could not install ${BREW_FFMPEG}"
+    FFMPEG_DIR="$keg" cargo install --path "$src" --locked --force
   else
     cargo install --path "$src" --locked --force
   fi
