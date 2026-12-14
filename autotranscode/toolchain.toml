@@ -91,7 +91,10 @@ stage = "scenechange"
 # gpufilter.h does not compile against Debian 13's Vulkan headers
 # ("invalid conversion from 'const void*' to 'void*'"), and switched to a Meson
 # build that makes Cython mandatory. R72 is the last autotools release without
-# that code, and since nothing here ever calls VapourSynth, newer buys us nothing.
+# that code. VapourSynth is only the frame server Av1an reads the source through
+# (encode.chunk_method "lsmash", with L-SMASH-Works below); nothing here uses its
+# filters, so a newer release buys us nothing. Not checked since 2026-09: R82 may
+# build against Debian 13's headers by now, but would still need Meson and Cython.
 # macOS takes Homebrew's VapourSynth instead, which builds there; hence at-least.
 version = "72"
 accept = "at-least"
