@@ -466,6 +466,8 @@ def run_encode(
         return None
     shim_dir = str(write_ffmpeg_shim(cfg.work_dir / "bin", chain.ffmpeg))
     write_ffprobe_shim(cfg.work_dir / "bin", chain.ffprobe)
+    if chain.svtav1encapp:
+        write_encoder_shim(cfg.work_dir / "bin", chain.svtav1encapp)
     env = {KEYFRAMES_VARIABLE: str(keyframes)} if keyframes is not None else {}
     return run_watched(argv, check or (lambda: None), extra_path=[shim_dir, *chain.bin_dirs],
                        extra_env=env, redraw=True)
@@ -636,6 +638,16 @@ exec cat "$cache"
 """
 
 
+# Av1an runs SvtAv1EncApp by bare name, so from PATH it could take another than the
+# one `doctor` checked: Homebrew's, when ffmpeg's directory, which comes first in
+# bin_dirs, is /opt/homebrew/bin. This runs the one detection chose.
+ENCODER_SHIM = """\
+#!/bin/sh
+# Written by autotranscode; see ENCODER_SHIM in autotranscode/encode.py.
+exec {real} "$@"
+"""
+
+
 def write_ffmpeg_shim(directory: Path, real_ffmpeg: str) -> Path:
     """Write an `ffmpeg` wrapper into `directory` and return the directory.
 
@@ -652,6 +664,14 @@ def write_ffprobe_shim(directory: Path, real_ffprobe: str) -> Path:
     execs the real binary for everything else.
     """
     return _write_shim(directory, "ffprobe", FFPROBE_SHIM, real_ffprobe)
+
+
+def write_encoder_shim(directory: Path, real_encoder: str) -> Path:
+    """Write an `SvtAv1EncApp` wrapper into `directory` and return the directory.
+
+    Put first on Av1an's PATH, it runs the encoder detection chose (ENCODER_SHIM).
+    """
+    return _write_shim(directory, "SvtAv1EncApp", ENCODER_SHIM, real_encoder)
 
 
 def _write_shim(directory: Path, name: str, text: str, real: str) -> Path:

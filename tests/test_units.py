@@ -1421,6 +1421,25 @@ class TestFfmpegShim(unittest.TestCase):
         self.assertEqual(self.argv_seen(*other), other)
 
 
+class TestEncoderShim(unittest.TestCase):
+    """Av1an runs SvtAv1EncApp by name; it must get the one detection chose."""
+
+    def test_the_chosen_encoder_runs_whatever_else_is_on_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("chosen", "other"):
+                (root / name).mkdir()
+                fake = root / name / "SvtAv1EncApp"
+                fake.write_text(f'#!/bin/sh\necho {name} "$@"\n')
+                fake.chmod(0o755)
+            shims = encode.write_encoder_shim(root / "bin", str(root / "chosen" / "SvtAv1EncApp"))
+            env = {**os.environ, "PATH": os.pathsep.join(
+                [str(shims), str(root / "other"), os.environ.get("PATH", "")])}
+            ran = subprocess.run(["SvtAv1EncApp", "--version"], env=env, capture_output=True,
+                                 text=True, check=True)
+            self.assertEqual(ran.stdout.strip(), "chosen --version")
+
+
 class TestFfprobeShim(unittest.TestCase):
     """The hybrid method's keyframe scan decodes the whole film; a rerun replays it."""
 
@@ -6019,7 +6038,9 @@ class TestSvtfgDependency(unittest.TestCase):
             home = Path(tmp)
             (home / ".local" / "bin").mkdir(parents=True)
             ours = home / ".local" / "bin" / "SvtAv1EncApp"
-            theirs = "/opt/homebrew/bin/SvtAv1EncApp"
+            (home / "brew").mkdir()
+            theirs = str(home / "brew" / "SvtAv1EncApp")
+            Path(theirs).write_text("")
             with unittest.mock.patch.object(tools.shutil, "which", return_value=theirs), \
                     unittest.mock.patch.object(tools.Path, "home", return_value=home):
                 self.assertEqual(tools._find_svtav1("SvtAv1EncApp"), theirs)
