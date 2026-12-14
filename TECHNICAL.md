@@ -1210,7 +1210,7 @@ tried there, but may need work by hand: install what `./scripts/bootstrap.sh
 deps` lists, then run the other stages, which use no package manager. On Fedora
 44 that gave everything but two tools: Av1an could not load VapourSynth
 ("VSScript API not available"), and grav1synth did not compile against Fedora's
-ffmpeg 8.1.
+ffmpeg 8.1, which the patch has since fixed (untried there).
 
 `python3 -m autotranscode` works from the repository root without installing.
 Its one Python dependency is numpy (1.24 or newer), for the default grain
@@ -1322,7 +1322,11 @@ from one pass in 13 frames, by 0.03% of luma's strength on average.
 
 ### Why grav1synth is patched
 
-0.2.0, the latest release, has four faults the patch fixes:
+0.2.0, the latest release, does not compile against FFmpeg 8.1, which Homebrew's
+`ffmpeg@8` now is: its ffmpeg-the-third 4.x, made for 8.0, does not know the
+values 8.1 added. The patch moves it to ffmpeg-the-third 5.0, which supports
+FFmpeg 5.1 to 8.1, and av-decoders 0.11, which uses it, and follows 5.0's API in
+four places. It also has four faults the patch fixes:
 
 - **A broken sequence header** whenever its last field ends a byte: with the
   usual flags, any width from 513 to 1024 at a height from 257 to 512 —

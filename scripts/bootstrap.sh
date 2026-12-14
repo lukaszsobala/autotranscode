@@ -100,7 +100,8 @@ esac
 # Homebrew's FFmpeg 8, for the development files L-SMASH-Works and grav1synth
 # build against. Not its ffmpeg, which is now FFmpeg 9: that removed
 # AVCodec.pix_fmts and AVCodecParser.split, which L-SMASH-Works reads (upstream
-# builds against its own FFmpeg fork), and grav1synth's ffmpeg crate is made for 8.
+# builds against its own FFmpeg fork), and grav1synth's ffmpeg crate, as the patch
+# sets it, supports up to 8.1.
 # ffmpeg@8 is keg-only, so each of the two builds is pointed at it. The ffmpeg
 # autotranscode runs is jellyfin-ffmpeg, see `ffmpeg`.
 BREW_FFMPEG=ffmpeg@8
