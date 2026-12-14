@@ -47,6 +47,10 @@ from .util import CommandError, flush, human_duration, human_size, log, run
 # Track tags a remux must carry over (a "-eng" style suffix aside).
 KEPT_TAGS = {"language", "title", "filename", "mimetype", "handler_name"}
 
+# Tracks whose packets come seldom or never: muxed from an input of their own
+# (remux_command).
+SPARSE_KINDS = {"subtitle", "data", "attachment"}
+
 # The new file may run this much longer or shorter than the old one.
 DURATION_TOLERANCE = 0.5
 PART_SUFFIX = ".regrain.part"
@@ -182,8 +186,19 @@ def remux_command(chain: Toolchain, rest: Path | None, found: list[Track], film:
         argv += ["-i", str(rest)]
     in_rest = {track.index: number
                for number, track in enumerate(t for t in found if t.index != film.index)}
+    # The subtitles and attachments (the scene list among them) from `rest`
+    # opened again, as the mux does (mux.SUBTITLE_INPUT): read with the audio,
+    # they had the audio written far ahead of the video, in films regrained up to
+    # 0.4.10 the whole film's sound before any but its first frame of picture.
+    sparse = {track.index for track in found
+              if track.index != film.index and track.kind in SPARSE_KINDS}
+    if rest is not None and sparse:
+        argv += ["-i", str(rest)]
     for track in found:
-        argv += ["-map", "0:0" if track.index == film.index else f"2:{in_rest[track.index]}"]
+        if track.index == film.index:
+            argv += ["-map", "0:0"]
+        else:
+            argv += ["-map", f"{3 if track.index in sparse else 2}:{in_rest[track.index]}"]
     position = found.index(film)
     whole = "2" if rest is not None else "1"
     argv += ["-c", "copy", "-map_metadata", whole, "-map_chapters", whole]

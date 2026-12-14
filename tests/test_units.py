@@ -500,7 +500,6 @@ class TestDiscovery(unittest.TestCase):
             (root / "sub" / "b.mkv").write_bytes(b"x")
             self.assertEqual([p.name for p in pipeline.discover([root], cfg)], ["a.mkv"])
 
-
     def test_macos_metadata_files_are_not_videos(self):
         # A library copied from a Mac had "._<film>.mkv" beside the film: 4 KB of
         # Finder data that failed in the run as a video ffprobe could not read.
@@ -1672,11 +1671,13 @@ class TestMuxOutput(unittest.TestCase):
                                  Path("/out/Film.av1.mkv.part"), make_chain(), config.Config())
         self.assertEqual(argv[-3:], ["-f", "matroska", "/out/Film.av1.mkv.part"])
 
-    def _mux(self, *subs: str, mode: str = "copy") -> list[str]:
+    def _mux(self, *subs: str, mode: str = "copy", attachments: int = 0) -> list[str]:
         cfg = config.Config()
         cfg.subtitles.mode = mode
         info = make_info(subtitles=[probe.Stream(index=2 + n, codec=codec, codec_type="subtitle")
-                                    for n, codec in enumerate(subs)])
+                                    for n, codec in enumerate(subs)],
+                         audio=[probe.Stream(index=1, codec="ac3", codec_type="audio")],
+                         attachments=attachments)
         return mux.build_command(Path("/w/encoded.mkv"), info, Path("/out/F.av1.mkv.part"),
                                  make_chain(), cfg)
 
@@ -1691,13 +1692,50 @@ class TestMuxOutput(unittest.TestCase):
         # The second kept track is output subtitle 1, whatever its place in the source.
         argv = self._mux("hdmv_pgs_subtitle", "subrip", "mov_text", mode="text-only")
         maps = [argv[i + 1] for i, a in enumerate(argv) if a == "-map"]
-        self.assertIn("1:s:1", maps)
-        self.assertIn("1:s:2", maps)
-        self.assertNotIn("1:s:0", maps)
+        self.assertIn("2:s:1", maps)
+        self.assertIn("2:s:2", maps)
+        self.assertNotIn("2:s:0", maps)
         self.assertEqual(argv[argv.index("-c:s:1") + 1], "srt")
 
     def test_fonts_come_along_with_the_subtitles(self):
-        self.assertIn("1:t?", self._mux("ass"))
+        argv = self._mux("ass", attachments=2)
+        self.assertEqual(self._maps(argv), ["0:v:0", "1:a?", "2:s:0", "2:t"])
+
+    @staticmethod
+    def _maps(argv: list[str]) -> list[str]:
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "-map"]
+
+    @staticmethod
+    def _inputs(argv: list[str]) -> list[str]:
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "-i"]
+
+    def test_subtitles_are_read_from_a_second_opening_of_the_source(self):
+        # Read with the audio, a subtitle track with nothing to show had ffmpeg read
+        # the source alone: one film's sound came out up to 108 s ahead of its
+        # picture, and a player lost the sound after a seek.
+        argv = self._mux("subrip", "hdmv_pgs_subtitle")
+        source = str(make_info().path)
+        self.assertEqual(self._inputs(argv), ["/w/encoded.mkv", source, source])
+        self.assertEqual(self._maps(argv), ["0:v:0", "1:a?", "2:s:0", "2:s:1"])
+        # The chapters and the tags stay with the first opening.
+        self.assertEqual(argv[argv.index("-map_chapters") + 1], "1")
+        self.assertEqual(argv[argv.index("-map_metadata") + 1], "1")
+
+    def test_attachments_alone_get_the_second_opening(self):
+        # An attachment never sends a packet: read with the audio, it had the
+        # whole film's sound written before its picture.
+        argv = self._mux(attachments=1)
+        self.assertEqual(len(self._inputs(argv)), 3)
+        self.assertEqual(self._maps(argv), ["0:v:0", "1:a?", "2:t"])
+
+    def test_without_subtitles_or_attachments_the_source_is_opened_once(self):
+        argv = self._mux()
+        self.assertEqual(self._inputs(argv), ["/w/encoded.mkv", str(make_info().path)])
+        self.assertEqual(self._maps(argv), ["0:v:0", "1:a?"])
+
+    def test_subtitles_left_out_need_no_second_opening(self):
+        argv = self._mux("hdmv_pgs_subtitle", mode="text-only")
+        self.assertEqual(len(self._inputs(argv)), 2)
 
 
 class TestMuxRehearsal(unittest.TestCase):
@@ -6378,9 +6416,12 @@ class TestRegrain(unittest.TestCase):
                  regrain.Track(2, "subtitle", "subrip", False),
                  regrain.Track(3, "attachment", "ttf", False)]
         argv = self._remux(found, found[0])
-        self.assertEqual(argv[argv.index("-i") + 1:argv.index("-i") + 2], ["/new.mkv"])
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "-i"],
+                         ["/new.mkv", "/base.mkv", "/rest.mkv", "/rest.mkv"])
         maps = [argv[i + 1] for i, a in enumerate(argv) if a == "-map"]
-        self.assertEqual(maps, ["0:0", "2:0", "2:1", "2:2"])
+        # The subtitles and attachments from a second opening of the rest: read
+        # with the audio, they had the whole film's sound written first.
+        self.assertEqual(maps, ["0:0", "2:0", "3:1", "3:2"])
         self.assertIn("-copyts", argv)
         self.assertEqual(argv[argv.index("-disposition:0") + 1], "default")
         # The chapters and the film's own tags come with the rest.
@@ -6408,6 +6449,12 @@ class TestRegrain(unittest.TestCase):
         argv = self._remux(found, found[0])
         self.assertEqual([argv[argv.index(f"-disposition:{n}") + 1] for n in range(3)],
                          ["default", "0", "default+forced"])
+
+    def test_audio_alone_needs_no_second_opening_of_the_rest(self):
+        found = [regrain.Track(0, "video", "av1", False), regrain.Track(1, "audio", "opus", False)]
+        argv = self._remux(found, found[0])
+        self.assertEqual(argv.count("-i"), 3)
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "-map"], ["0:0", "2:0"])
 
     def test_a_changed_disposition_is_caught(self):
         before = [regrain.Track(0, "video", "av1", False),
