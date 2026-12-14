@@ -33,6 +33,7 @@ from typing import Any, ClassVar, TypeVar
 
 from autotranscode import (
     __version__,
+    check,
     clean,
     cli,
     config,
@@ -4705,13 +4706,16 @@ class TestStopAfterTheEncode(unittest.TestCase):
         def muxed(_video, _info, out, *_args, **_kwargs):
             Path(out).write_bytes(b"o" * 8)
 
+        self.damage = unittest.mock.Mock(return_value=[])
+
         for target, name, value in (
                 (pipeline.mux, "rehearse", unittest.mock.Mock()),
                 (pipeline.mux, "mux", muxed),
                 (pipeline.scenes, "detect", unittest.mock.Mock()),
                 (pipeline.encode, "run_encode", encoded),
                 (pipeline.encode, "keep_source_timing", self.timing),
-                (pipeline, "film_grain", self.grain)):
+                (pipeline, "film_grain", self.grain),
+                (pipeline.check, "after_mux", self.damage)):
             patch = unittest.mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -4779,6 +4783,25 @@ class TestStopAfterTheEncode(unittest.TestCase):
             self.assertTrue(self.source.exists())
             (self.root / "F.av1.mkv").unlink()
             self.work.mkdir()
+
+    def test_the_source_is_kept_when_the_output_lost_what_it_had(self):
+        # Holes or tracks cut short, which the source has not (check.after_mux).
+        self.damage.return_value = [check.Problem("hole", "audio", 60.0, 3.0)]
+        with self.assertLogs(util.log, "WARNING") as logs:
+            self._replacing(self.info.duration)
+        self.assertTrue(self.source.exists())
+        self.assertTrue((self.root / "F.av1.mkv").is_file())
+        self.assertIn("the output has damage the source has not", logs.output[-1])
+        muxed, source = self.damage.call_args.args[1:]
+        self.assertEqual(source, self.info.path)
+        self.assertTrue(muxed.name.endswith(".part"))
+
+    def test_the_source_is_kept_when_the_output_cannot_be_checked(self):
+        self.damage.side_effect = ValueError("no video track")
+        with self.assertLogs(util.log, "WARNING") as logs:
+            self._replacing(self.info.duration)
+        self.assertTrue(self.source.exists())
+        self.assertIn("the output could not be checked", logs.output[-1])
 
     def test_the_source_is_kept_when_a_length_is_unknown(self):
         known = self.info

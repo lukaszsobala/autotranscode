@@ -42,7 +42,16 @@ from .config import Config
 from .probe import MediaInfo, probe
 from .state import Ledger, Record
 from .tools import Toolchain
-from .util import CommandError, flush, human_duration, human_size, log, run
+from .util import (
+    Busy,
+    CommandError,
+    flush,
+    holding,
+    human_duration,
+    human_size,
+    log,
+    run,
+)
 
 # Track tags a remux must carry over (a "-eng" style suffix aside).
 KEPT_TAGS = {"language", "title", "filename", "mimetype", "handler_name"}
@@ -394,10 +403,11 @@ def notes(text: str | None, work: Path) -> dict[str, object]:
     return kept
 
 
-def put_back(new: Path, output: Path) -> None:
-    """Write the new film `new` over `output`: copied beside it, then renamed, so
-    `output` is the old film or the new one, never half of either."""
-    part = output.with_name(output.name + PART_SUFFIX)
+def put_back(new: Path, output: Path, suffix: str = PART_SUFFIX) -> None:
+    """Write the new film `new` over `output`: copied beside it, to `output` +
+    `suffix`, then renamed, so `output` is the old film or the new one, never half
+    of either. Another writer gives its own suffix: regrain's may be in use."""
+    part = output.with_name(output.name + suffix)
     size = new.stat().st_size
     log.info("  writing the new file back, %s", human_size(size))
     try:
@@ -437,6 +447,18 @@ def regrain_one(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
         return "skipped: the output is gone"
     if not source.is_file():
         return f"skipped: its source is gone ({source})"
+    try:
+        with holding(output):
+            return _regrain(target, chain, cfg, ledger, force)
+    except Busy as exc:
+        return f"skipped: {exc}"
+
+
+def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
+             force: bool) -> str:
+    """regrain_one's work, with the film held from its first look at it until the
+    new film is in its place (util.holding)."""
+    output, source = target.output, target.source
     work = pipeline._work_dir(source, cfg)
     method = pipeline.grain_method(cfg, chain)
     # Read from the film's head alone: deciding to leave a film reads nothing more.

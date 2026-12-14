@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import fcntl
 import functools
 import hashlib
 import json
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -221,6 +222,33 @@ def flush(path: Path) -> None:
     except OSError:
         if not path.is_dir():
             raise
+
+
+class Busy(Exception):
+    """Another process is writing the film, or has just put a new one in its place."""
+
+
+@contextlib.contextmanager
+def holding(film: Path) -> Iterator[None]:
+    """Hold `film` against the others that write a finished film again (`regrain`,
+    `check --fix`), from before they start on it until the new one is in its
+    place; raise Busy when one already holds it. The lock is the film's own
+    (flock), not a file in the work directory, so a run in Docker and one outside
+    it see each other's. A process kept waiting would hold the film that was
+    replaced, so none waits: one that finds it held leaves the film for another
+    time."""
+    handle = os.open(film, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Busy("another autotranscode is writing it again") from None
+        now, held = os.stat(film), os.fstat(handle)
+        if (now.st_dev, now.st_ino) != (held.st_dev, held.st_ino):
+            raise Busy("it was replaced a moment ago")
+        yield
+    finally:
+        os.close(handle)   # and the lock with it
 
 
 MIB = 1024 * 1024

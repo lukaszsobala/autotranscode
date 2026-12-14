@@ -81,10 +81,21 @@ the whole film's sound before its picture. Every packet was there, but a player
 that seeks lands on a picture whose sound it has already passed, and plays it
 silent until it catches up. Read from an input of their own, the sparse tracks
 are the ones ffmpeg reads ahead for, and the audio and video keep step (at most
-0.0 s apart in the same films). `regrain` does the same, and `autotranscode
-repair` finds and rewrites files made before 0.4.11: it measures how far each
-file's sound runs ahead, and over 2 s writes it again from three openings of
-itself, checking that every track's packets are the same before it replaces it.
+0.0 s apart in the same films). `regrain` does the same.
+
+**Checking a finished file.** `autotranscode check` reads each file's packets
+through once. It measures how far the sound runs ahead of the picture, and with
+`--fix` writes a file over 2 s ahead again from three openings of itself,
+checking that every track's packets are the same before it replaces it. The
+same pass finds holes, a second of sound or two of picture with no packets, and
+a sound track or the picture that ends well before the rest: damage no remux
+puts right. A source can have it too, a gap in its sound or a track that ends
+early, so the source is read through as well when something turns up, and only
+what the source has not got counts. `run` checks each new encode before it is
+kept, and leaves the source in place, though `output.replace_source` is on, when
+the encode has damage of its own. `check --fix` and `regrain` hold the film with
+a lock on the file itself (`flock`) from their first look until the new file is
+in its place, so neither writes over the other's.
 
 ### Interlaced sources
 
