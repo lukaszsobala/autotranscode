@@ -41,8 +41,8 @@ OPUS_LAYOUTS = {"5.1(side)": "5.1", "5.0(side)": "5.0", "quad(side)": "quad"}
 # (max_interleave_delta) the muxer wrote the audio without it, ahead of its
 # picture by as long as the subtitles stayed quiet; a player that seeks
 # lands on a picture whose sound it has already passed, and stays silent until it
-# catches up. An attachment, which never sends a packet, waits all film long: with
-# one mapped from the audio's input, the whole film's sound came before its
+# catches up. An attachment, which never sends a packet, waits all video long: with
+# one mapped from the audio's input, the whole video's sound came before its
 # picture. Read from an input of their own, these are what ffmpeg reads ahead for,
 # and the audio and the video keep step.
 SUBTITLE_INPUT = 2

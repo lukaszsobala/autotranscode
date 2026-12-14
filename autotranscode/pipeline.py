@@ -260,7 +260,7 @@ def stop_signals() -> Iterator[StopRequest]:
 
 
 # What macOS leaves beside each file it copies to a disk without its metadata:
-# "._Film.mkv", 4 KB of Finder data, which ffprobe cannot read. Left out of a
+# "._Video.mkv", 4 KB of Finder data, which ffprobe cannot read. Left out of a
 # folder's videos, so it is not a failure in every run.
 APPLEDOUBLE = "._"
 

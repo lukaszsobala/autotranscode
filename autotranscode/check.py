@@ -4,11 +4,11 @@ what is wrong with them; with `--fix`, put right what a remux of the file can.
 
 What it finds:
 
-- Sound written ahead of its picture. Up to 0.4.10, a film with subtitles came
+- Sound written ahead of its picture. Up to 0.4.10, a video with subtitles came
   out of the mux with stretches of its sound written ahead of its picture, up to
-  as long as the subtitles stayed quiet; a film remuxed by `regrain`, with its
+  as long as the subtitles stayed quiet; a video remuxed by `regrain`, with its
   scene list attached, or muxed from a source with an attachment of its own, had
-  the whole film's sound written before its picture (mux.SUBTITLE_INPUT says
+  the whole video's sound written before its picture (mux.SUBTITLE_INPUT says
   why). Nothing was lost: every packet is there, in the wrong place. But a player
   that seeks lands on a picture whose sound lies behind it in the file, and stays
   silent until the sound catches up with where it is playing. A remux puts it
@@ -60,12 +60,12 @@ from .util import (
 
 # How far the sound may run ahead of the picture, in seconds. A muxer writing in
 # step keeps it to a fraction of a second; the mux of 0.4.10 and earlier let it
-# reach minutes, or the whole film.
+# reach minutes, or the whole video.
 LEAD_LIMIT = 2.0
 
 # The longest wait between two packets of a track that is not a hole, in seconds,
 # by kind. Sound comes in packets of a few hundredths of a second, end to end;
-# a film's frames as rarely as a second apart, held on screen at a variable rate.
+# a video's frames as rarely as a second apart, held on screen at a variable rate.
 # Subtitles are quiet for minutes, and have no holes.
 HOLES = {"video": 2.0, "audio": 1.0}
 
@@ -148,16 +148,16 @@ def _clock(seconds: float) -> str:
 
 def scan(chain: Toolchain, path: Path, found: list[regrain.Track]) -> Scan:
     """Read every packet of `path`, whose tracks are `found`."""
-    film = regrain.film_track(found).index
+    picture = regrain.film_track(found).index
     kinds = {track.index: track.kind for track in found}
     out = run([chain.ffprobe, "-v", "error", "-show_entries",
                "packet=stream_index,dts_time,size", "-of", "compact=p=0", str(path)]).stdout
-    return measure(out.splitlines(), film, kinds)
+    return measure(out.splitlines(), picture, kinds)
 
 
-def measure(lines: list[str], film: int, kinds: dict[int, str]) -> Scan:
+def measure(lines: list[str], picture: int, kinds: dict[int, str]) -> Scan:
     """`scan` over ffprobe's lines, "stream_index=1|dts_time=0.032000|size=2560";
-    `kinds` the kind of each track by its index, `film` the picture's."""
+    `kinds` the kind of each track by its index, `picture` the picture's."""
     audio = {index for index, kind in kinds.items() if kind == "audio"}
     tracks: dict[int, list] = {}   # count, bytes, first and last timestamps
     previous: dict[int, float] = {}
@@ -187,14 +187,14 @@ def measure(lines: list[str], film: int, kinds: dict[int, str]) -> Scan:
         if seen[2] == "N/A":
             seen[2] = stamp
         seen[3] = stamp
-        if index in audio or index == film:
+        if index in audio or index == picture:
             limit = HOLES["audio" if index in audio else "video"]
             if index in previous and at - previous[index] > limit:
                 holes.setdefault(index, []).append((previous[index], at - previous[index]))
             previous[index] = max(at, previous.get(index, at))
         if index in audio:
             sound = at if sound is None else max(sound, at)
-        elif index == film and sound is not None:
+        elif index == picture and sound is not None:
             ahead = sound - at
             lead = max(lead, ahead)
             if ahead > LEAD_LIMIT and not over:
@@ -216,8 +216,8 @@ def problems(found: Scan, tracks: list[regrain.Track]) -> list[Problem]:
     """What is wrong with the file `found` was read from, whose tracks are
     `tracks`, that a remux cannot put right; places counted from its picture's
     start. A picture or sound track with no packets (that have a time) is one."""
-    film = regrain.film_track(tracks).index
-    span = _span(found.tracks[film]) if film in found.tracks else None
+    picture = regrain.film_track(tracks).index
+    span = _span(found.tracks[picture]) if picture in found.tracks else None
     if span is None:
         return [Problem("empty", "video", 0.0, 0.0)]
     start, end = span
@@ -279,8 +279,8 @@ def remux_command(chain: Toolchain, path: Path, found: list[regrain.Track], aspe
     for number, track in enumerate(found):
         argv += [f"-disposition:{number}", "+".join(track.flags) or "0"]
     if aspect:
-        film = found.index(regrain.film_track(found))
-        argv += [f"-aspect:{film}", aspect]
+        picture = found.index(regrain.film_track(found))
+        argv += [f"-aspect:{picture}", aspect]
     return [*argv, "-f", "matroska", str(part)]
 
 
@@ -381,7 +381,7 @@ def _source(path: Path, ledger: Ledger) -> Path | None:
 
 def settle(path: Path, ledger: Ledger, state: str) -> None:
     """Bring the size the ledger has of `path` up to date: after a fix, or for a
-    film written again elsewhere, or after a fix whose ledger change failed.
+    video written again elsewhere, or after a fix whose ledger change failed.
     `state` says how the file is, for the error."""
     size = path.stat().st_size
     try:

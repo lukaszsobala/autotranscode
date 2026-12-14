@@ -198,7 +198,7 @@ class Ledger:
 
     def change(self, key: str, change: Callable[[Record], Record]) -> None:
         """Change the record filed under `key` (a key of `records`), if it is still
-        there: for a film whose source may be gone, which `record` would file anew."""
+        there: for a video whose source may be gone, which `record` would file anew."""
         with self._changing():
             if key in self.records:
                 self.records[key] = change(self.records[key])

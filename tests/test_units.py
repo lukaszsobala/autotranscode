@@ -502,14 +502,14 @@ class TestDiscovery(unittest.TestCase):
             self.assertEqual([p.name for p in pipeline.discover([root], cfg)], ["a.mkv"])
 
     def test_macos_metadata_files_are_not_videos(self):
-        # A library copied from a Mac had "._<film>.mkv" beside the film: 4 KB of
+        # A library copied from a Mac had "._<video>.mkv" beside the video: 4 KB of
         # Finder data that failed in the run as a video ffprobe could not read.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "Film.mkv").write_bytes(b"x")
-            (root / "._Film.mkv").write_bytes(b"\x00\x05\x16\x07")
+            (root / "Video.mkv").write_bytes(b"x")
+            (root / "._Video.mkv").write_bytes(b"\x00\x05\x16\x07")
             self.assertEqual([p.name for p in pipeline.discover([root], config.Config())],
-                             ["Film.mkv"])
+                             ["Video.mkv"])
 
 
 class TestLedger(unittest.TestCase):
@@ -1724,7 +1724,7 @@ class TestMuxOutput(unittest.TestCase):
 
     def test_attachments_alone_get_the_second_opening(self):
         # An attachment never sends a packet: read with the audio, it had the
-        # whole film's sound written before its picture.
+        # whole video's sound written before its picture.
         argv = self._mux(attachments=1)
         self.assertEqual(len(self._inputs(argv)), 3)
         self.assertEqual(self._maps(argv), ["0:v:0", "1:a?", "2:t"])
@@ -6443,7 +6443,7 @@ class TestRegrain(unittest.TestCase):
                          ["/new.mkv", "/base.mkv", "/rest.mkv", "/rest.mkv"])
         maps = [argv[i + 1] for i, a in enumerate(argv) if a == "-map"]
         # The subtitles and attachments from a second opening of the rest: read
-        # with the audio, they had the whole film's sound written first.
+        # with the audio, they had the whole video's sound written first.
         self.assertEqual(maps, ["0:0", "2:0", "3:1", "3:2"])
         self.assertIn("-copyts", argv)
         self.assertEqual(argv[argv.index("-disposition:0") + 1], "default")

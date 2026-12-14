@@ -35,7 +35,7 @@ def packet(index: int, at: float, size: int = 100) -> str:
 
 class TestMeasure(unittest.TestCase):
     def test_sound_written_ahead_is_measured_and_its_stretches_counted(self):
-        # As the mux of 0.4.10 wrote a film: while the subtitles were quiet, the sound ran
+        # As the mux of 0.4.10 wrote a video: while the subtitles were quiet, the sound ran
         # on ahead of the picture, then fell back into step when one came.
         lines = [packet(1, 0.0), packet(0, 0.0),
                  *(packet(1, t / 10) for t in range(1, 300)),   # 30 s of sound first
@@ -43,7 +43,7 @@ class TestMeasure(unittest.TestCase):
                  packet(3, 31.0), packet(1, 30.0), packet(0, 29.9),   # in step again
                  *(packet(1, 30 + t / 10) for t in range(1, 100)),
                  packet(0, 30.0)]
-        found = check.measure(lines, film=0, kinds=KINDS)
+        found = check.measure(lines, picture=0, kinds=KINDS)
         self.assertAlmostEqual(found.lead, 29.9 - 0.04, places=6)
         self.assertEqual(found.places, 2)
         self.assertFalse(found.in_step)
@@ -54,17 +54,17 @@ class TestMeasure(unittest.TestCase):
         lines = []
         for n in range(500):
             lines += [packet(0, n * 0.04), packet(1, n * 0.04 + 0.01)]
-        found = check.measure(lines, film=0, kinds=KINDS)
+        found = check.measure(lines, picture=0, kinds=KINDS)
         self.assertTrue(found.in_step)
         self.assertEqual(found.places, 0)
 
     def test_the_sound_of_any_audio_track_counts(self):
         lines = [packet(0, 0.0), packet(2, 10.0), packet(0, 0.04)]
-        self.assertAlmostEqual(check.measure(lines, film=0, kinds=KINDS).lead, 9.96)
+        self.assertAlmostEqual(check.measure(lines, picture=0, kinds=KINDS).lead, 9.96)
 
     def test_lines_without_a_time_are_counted_but_not_measured(self):
         found = check.measure(["stream_index=1|dts_time=N/A|size=5", "garbage", packet(0, 0)],
-                               film=0, kinds=KINDS)
+                               picture=0, kinds=KINDS)
         self.assertEqual(found.tracks[1], (1, 5, "N/A", "N/A"))
         self.assertEqual(found.lead, 0.0)
 
@@ -73,7 +73,7 @@ class TestMeasure(unittest.TestCase):
         # read from them would be none, and the source thought to have no problem.
         lines = ["stream_index=0|dts_time=N/A|size=5", packet(0, 0.054), packet(0, 9.0),
                  "stream_index=0|dts_time=N/A|size=5"]
-        self.assertEqual(check.measure(lines, film=0, kinds=KINDS).tracks[0],
+        self.assertEqual(check.measure(lines, picture=0, kinds=KINDS).tracks[0],
                          (4, 210, "0.054000", "9.000000"))
 
 
@@ -111,7 +111,7 @@ class TestHoles(unittest.TestCase):
             if not 20 <= at < 21.5:        # a second and a half of sound lost
                 lines.append(packet(1, at + 0.01))
         lines += [packet(3, 1.0), packet(3, 35.0)]   # subtitles quiet for half a minute
-        found = check.measure(lines, film=0, kinds=KINDS)
+        found = check.measure(lines, picture=0, kinds=KINDS)
         self.assertEqual(list(found.holes), [0, 1])
         (at, seconds), = found.holes[0]
         self.assertAlmostEqual(at, 9.96)
@@ -121,11 +121,11 @@ class TestHoles(unittest.TestCase):
         self.assertAlmostEqual(seconds, 1.56)
         self.assertTrue(found.in_step)
 
-    def test_a_steady_film_has_none(self):
+    def test_a_steady_video_has_none(self):
         lines = []
         for n in range(500):
             lines += [packet(0, n * 0.04), packet(1, n * 0.032), packet(2, n * 0.021)]
-        self.assertEqual(check.measure(lines, film=0, kinds=KINDS).holes, {})
+        self.assertEqual(check.measure(lines, picture=0, kinds=KINDS).holes, {})
 
 
 def scanned(tracks, holes=None, lead=0.0):
@@ -210,16 +210,16 @@ class TestCheckOne(unittest.TestCase):
         # Never the real ledger: Config's default is the user's own.
         self.cfg.paths.state_file = str(self.root / "state.json")
         self.cfg.staging.enabled = False
-        self.film = self.root / "lib" / "Film.av1.mkv"
-        self.film.parent.mkdir()
-        self.film.write_bytes(b"old")
-        os.chmod(self.film, 0o664)
-        os.utime(self.film, (1_000_000_000, 1_000_000_000))
-        self.source = self.root / "Film.mkv"
+        self.video = self.root / "lib" / "Video.av1.mkv"
+        self.video.parent.mkdir()
+        self.video.write_bytes(b"old")
+        os.chmod(self.video, 0o664)
+        os.utime(self.video, (1_000_000_000, 1_000_000_000))
+        self.source = self.root / "Video.mkv"
         self.source.write_bytes(b"source")
         self.ledger = Ledger(self.cfg.state_path)
         self.ledger.record(self.source, Record(str(self.source), "done",
-                                               output=str(self.film), output_bytes=3))
+                                               output=str(self.video), output_bytes=3))
         self.bad = check.Scan(100.0, 50, WHOLE)
         self.good = check.Scan(0.0, 0, WHOLE)
 
@@ -236,7 +236,7 @@ class TestCheckOne(unittest.TestCase):
                 unittest.mock.patch.object(check, "confirm") as confirm, \
                 unittest.mock.patch.object(check, "run", side_effect=fake_run), \
                 unittest.mock.patch.object(check, "flush"):
-            verdict = check.check_one(self.film, CHAIN, self.cfg, self.ledger, fix)
+            verdict = check.check_one(self.video, CHAIN, self.cfg, self.ledger, fix)
         return verdict, confirm, source
 
     def _sizes(self):
@@ -247,13 +247,13 @@ class TestCheckOne(unittest.TestCase):
         self.assertTrue(verdict.outcome.startswith("fine"))
         confirm.assert_not_called()
         source.assert_not_called()   # nothing wrong: the source is not read
-        self.assertEqual(self.film.read_bytes(), b"old")
+        self.assertEqual(self.video.read_bytes(), b"old")
 
     def test_without_fix_it_says_so_and_writes_nothing(self):
         verdict, _, _ = self._check([self.bad], fix=False)
         self.assertEqual(verdict.outcome, "to fix: the sound runs up to 100s ahead of the "
                                           "picture in 50 places")
-        self.assertEqual(self.film.read_bytes(), b"old")
+        self.assertEqual(self.video.read_bytes(), b"old")
         self.assertEqual(self._sizes(), [3])
 
     def test_a_fixed_file_keeps_its_date_and_mode_and_the_ledger_its_size(self):
@@ -261,11 +261,11 @@ class TestCheckOne(unittest.TestCase):
         verdict, confirm, _ = self._check([self.bad])
         self.assertEqual(verdict.outcome, "fixed")
         confirm.assert_called_once()
-        self.assertEqual(self.film.read_bytes(), b"new!")
-        self.assertEqual(self.film.stat().st_mtime, 1_000_000_000)
-        self.assertEqual(self.film.stat().st_mode & 0o777, 0o664)
+        self.assertEqual(self.video.read_bytes(), b"new!")
+        self.assertEqual(self.video.stat().st_mtime, 1_000_000_000)
+        self.assertEqual(self.video.stat().st_mode & 0o777, 0o664)
         self.assertEqual(self._sizes(), [4])
-        self.assertEqual(list(self.film.parent.iterdir()), [self.film])
+        self.assertEqual(list(self.video.parent.iterdir()), [self.video])
         # The mark that kept `clean` off the new file is gone, its folder too.
         self.assertEqual(list((self.root / "work").iterdir()), [])
 
@@ -276,14 +276,14 @@ class TestCheckOne(unittest.TestCase):
             self._check([self.bad])
         new, path, suffix = put_back.call_args.args
         self.assertEqual(new.parent, self.cfg.staging_dir)
-        self.assertEqual((path, suffix), (self.film, check.PART_SUFFIX))
+        self.assertEqual((path, suffix), (self.video, check.PART_SUFFIX))
         self.assertNotEqual(check.PART_SUFFIX, regrain.PART_SUFFIX)
 
     def test_a_fine_file_brings_its_ledger_size_up_to_date_when_fixing(self):
         # A fix whose ledger change failed is finished by the next --fix, and a
-        # film written again elsewhere gets its size.
-        self.film.write_bytes(b"made elsewhere")
-        os.utime(self.film, (1_000_000_000, 1_000_000_000))
+        # video written again elsewhere gets its size.
+        self.video.write_bytes(b"made elsewhere")
+        os.utime(self.video, (1_000_000_000, 1_000_000_000))
         self._check([self.good], fix=False)
         self.assertEqual(self._sizes(), [3])
         self._check([self.good])
@@ -293,15 +293,15 @@ class TestCheckOne(unittest.TestCase):
         with unittest.mock.patch.object(Ledger, "change", side_effect=OSError("disk full")), \
                 self.assertRaisesRegex(check.LedgerNotUpdated, "the file is fixed, but"):
             self._check([self.bad])
-        self.assertEqual(self.film.read_bytes(), b"new!")
+        self.assertEqual(self.video.read_bytes(), b"new!")
 
     def test_the_record_of_a_source_gone_since_is_changed_where_it_is(self):
         # Filed by the source's path and size, which a source deleted since its
         # encode (replace_source) no longer has: recorded again by its path, the
-        # film would have had a second record.
+        # video would have had a second record.
         gone = self.root / "Gone.mkv"
         gone.write_bytes(b"12345")
-        self.ledger.record(gone, Record(str(gone), "done", output=str(self.film)))
+        self.ledger.record(gone, Record(str(gone), "done", output=str(self.video)))
         gone.unlink()
         before = set(Ledger(self.cfg.state_path).records)
         self._check([self.bad])
@@ -311,17 +311,17 @@ class TestCheckOne(unittest.TestCase):
 
     def test_a_file_changed_meanwhile_is_left_as_it_became(self):
         def regrained():
-            self.film.write_bytes(b"regrained")
+            self.video.write_bytes(b"regrained")
         verdict, _, _ = self._check([self.bad], meanwhile=regrained)
         self.assertTrue(verdict.outcome.startswith("skipped"))
-        self.assertEqual(self.film.read_bytes(), b"regrained")
-        self.assertEqual(list(self.film.parent.iterdir()), [self.film])
+        self.assertEqual(self.video.read_bytes(), b"regrained")
+        self.assertEqual(list(self.video.parent.iterdir()), [self.video])
 
-    def test_a_film_held_by_a_regrain_is_left_alone(self):
-        with util.holding(self.film):
+    def test_a_video_held_by_a_regrain_is_left_alone(self):
+        with util.holding(self.video):
             verdict, _, _ = self._check([self.bad])
         self.assertEqual(verdict.outcome, "skipped: another autotranscode is writing it again")
-        self.assertEqual(self.film.read_bytes(), b"old")
+        self.assertEqual(self.video.read_bytes(), b"old")
 
     def test_a_failed_confirmation_leaves_the_file_and_no_part(self):
         def write(argv, **_kwargs):
@@ -332,14 +332,14 @@ class TestCheckOne(unittest.TestCase):
                 unittest.mock.patch.object(check, "confirm", side_effect=ValueError("no")), \
                 unittest.mock.patch.object(check, "run", side_effect=write), \
                 self.assertRaises(ValueError):
-            check.check_one(self.film, CHAIN, self.cfg, self.ledger, True)
-        self.assertEqual(self.film.read_bytes(), b"old")
-        self.assertEqual(list(self.film.parent.iterdir()), [self.film])
+            check.check_one(self.video, CHAIN, self.cfg, self.ledger, True)
+        self.assertEqual(self.video.read_bytes(), b"old")
+        self.assertEqual(list(self.video.parent.iterdir()), [self.video])
 
     def test_a_file_without_video_is_skipped(self):
         with unittest.mock.patch.object(regrain, "tracks", return_value=TRACKS[1:]):
             for fix in (False, True):
-                verdict = check.check_one(self.film, CHAIN, self.cfg, self.ledger, fix)
+                verdict = check.check_one(self.video, CHAIN, self.cfg, self.ledger, fix)
                 self.assertEqual(verdict.outcome, "skipped: no video")
 
     def test_damage_is_what_the_source_had_not(self):
@@ -412,22 +412,22 @@ class TestConfirm(unittest.TestCase):
 
 
 class TestHolding(unittest.TestCase):
-    def test_a_film_is_held_by_one_writer_at_a_time(self):
+    def test_a_video_is_held_by_one_writer_at_a_time(self):
         with tempfile.TemporaryDirectory() as tmp:
-            film = Path(tmp) / "F.mkv"
-            film.write_bytes(b"x")
-            with util.holding(film), self.assertRaises(util.Busy), util.holding(film):
+            video = Path(tmp) / "F.mkv"
+            video.write_bytes(b"x")
+            with util.holding(video), self.assertRaises(util.Busy), util.holding(video):
                 pass
-            with util.holding(film):   # free again
+            with util.holding(video):   # free again
                 pass
 
-    def test_a_regrain_leaves_a_film_held(self):
+    def test_a_regrain_leaves_a_video_held(self):
         with tempfile.TemporaryDirectory() as tmp:
-            film, source = Path(tmp) / "F.av1.mkv", Path(tmp) / "F.mkv"
-            film.write_bytes(b"x")
+            video, source = Path(tmp) / "F.av1.mkv", Path(tmp) / "F.mkv"
+            video.write_bytes(b"x")
             source.write_bytes(b"y")
-            target = regrain.Target(film, Record(str(source), "done", output=str(film)))
-            with util.holding(film), \
+            target = regrain.Target(video, Record(str(source), "done", output=str(video)))
+            with util.holding(video), \
                     unittest.mock.patch.object(regrain, "_regrain") as work:
                 outcome = regrain.regrain_one(target, CHAIN, config.Config(),
                                               unittest.mock.Mock(), False)

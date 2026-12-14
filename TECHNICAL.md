@@ -75,9 +75,9 @@ the subtitles read beside the audio, a quiet stretch in the subtitles had it rea
 the source alone, the audio piling up while the encode's video stood still, and
 after 10 s (`max_interleave_delta`) the muxer wrote the audio without it, ahead
 of its picture by as long as the subtitles stayed quiet, minutes at a time in a
-film with sparse subtitles; an attachment, which never sends a packet, waits all
-film long, and `regrain`'s remux, with the scene list among the attachments, put
-the whole film's sound before its picture. Every packet was there, but a player
+video with sparse subtitles; an attachment, which never sends a packet, waits all
+video long, and `regrain`'s remux, with the scene list among the attachments, put
+the whole video's sound before its picture. Every packet was there, but a player
 that seeks lands on a picture whose sound it has already passed, and plays it
 silent until it catches up. Read from an input of their own, the sparse tracks
 are the ones ffmpeg reads ahead for, and the audio and video keep step (at most
@@ -95,7 +95,7 @@ when something turns up, and only what the source has not got counts: in the
 same track (sound tracks counted in order, as the mux carries them), and no
 smaller there. `run` checks each new encode before it is
 kept, and leaves the source in place, though `output.replace_source` is on, when
-the encode has damage of its own. `check --fix` and `regrain` hold the film with
+the encode has damage of its own. `check --fix` and `regrain` hold the video with
 a lock on the file itself (`flock`) from their first look until the new file is
 in its place, so neither writes over the other's.
 

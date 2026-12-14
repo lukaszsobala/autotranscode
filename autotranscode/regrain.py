@@ -197,8 +197,8 @@ def remux_command(chain: Toolchain, rest: Path | None, found: list[Track], film:
                for number, track in enumerate(t for t in found if t.index != film.index)}
     # The subtitles and attachments (the scene list among them) from `rest`
     # opened again, as the mux does (mux.SUBTITLE_INPUT): read with the audio,
-    # they had the audio written far ahead of the video, in films regrained up to
-    # 0.4.10 the whole film's sound before any but its first frame of picture.
+    # they had the audio written far ahead of the video, in videos regrained up to
+    # 0.4.10 the whole video's sound before any but its first frame of picture.
     sparse = {track.index for track in found
               if track.index != film.index and track.kind in SPARSE_KINDS}
     if rest is not None and sparse:
@@ -404,8 +404,8 @@ def notes(text: str | None, work: Path) -> dict[str, object]:
 
 
 def put_back(new: Path, output: Path, suffix: str = PART_SUFFIX) -> None:
-    """Write the new film `new` over `output`: copied beside it, to `output` +
-    `suffix`, then renamed, so `output` is the old film or the new one, never half
+    """Write the new video `new` over `output`: copied beside it, to `output` +
+    `suffix`, then renamed, so `output` is the old video or the new one, never half
     of either. Another writer gives its own suffix: regrain's may be in use."""
     part = output.with_name(output.name + suffix)
     size = new.stat().st_size
@@ -456,8 +456,8 @@ def regrain_one(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
 
 def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
              force: bool) -> str:
-    """regrain_one's work, with the film held from its first look at it until the
-    new film is in its place (util.holding)."""
+    """regrain_one's work, with the video held from its first look at it until the
+    new one is in its place (util.holding)."""
     output, source = target.output, target.source
     work = pipeline._work_dir(source, cfg)
     method = pipeline.grain_method(cfg, chain)

@@ -170,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     check_cmd = sub.add_parser(
         "check",
         help="read finished encodes through and say what is wrong with them: sound "
-             "stored ahead of its picture, which drops out after a seek (in films with "
+             "stored ahead of its picture, which drops out after a seek (in videos with "
              "subtitles made up to 0.4.10, and regrained ones), and holes or tracks cut "
              "short, compared with the source",
     )
