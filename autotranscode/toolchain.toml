@@ -52,8 +52,9 @@ stage = "av1an"
 # Built from the crate with scripts/grav1synth-0.2.0-grain-flag.patch, which also
 # gives it a --version naming the patch: an unpatched 0.2.0 corrupts some sequence
 # headers (see TECHNICAL.md). Bump the part after "+" in the patch and here
-# together whenever the patch changes.
-version = "0.2.0+autotranscode.3"
+# together whenever the patch changes. The patch also moves it to
+# ffmpeg-the-third 5.0, since 0.2.0's 4.x does not compile against FFmpeg 8.1.
+version = "0.2.0+autotranscode.4"
 accept = "exact"
 enforce = true
 stage = "grav1synth"

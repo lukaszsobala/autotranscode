@@ -1,12 +1,175 @@
+Changes to grav1synth 0.2.0 for autotranscode: see "Why grav1synth is patched" in
+TECHNICAL.md. Cargo.toml and Cargo.lock move it to ffmpeg-the-third 5.0
+(FFmpeg 5.1 to 8.1) and av-decoders 0.11, as 4.x does not compile against 8.1.
+
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -90,14 +90,14 @@
+ 
+ [[package]]
+ name = "av-decoders"
+-version = "0.9.1"
++version = "0.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "93ef6a87c007444f81cb3948e39dd2566e2d70d7abbbb806d4bf19e98cae3b60"
++checksum = "d94db08860aa0ccd8a95d1aa50b0f3055d23be14827cb3e3fa365fc633fc99f1"
+ dependencies = [
+  "ffmpeg-the-third",
+  "num-rational",
+  "thiserror",
+- "v_frame",
++ "v_frame 0.7.0",
+  "y4m",
+ ]
+ 
+@@ -112,21 +112,19 @@
+  "log",
+  "nom 8.0.0",
+  "num-rational",
+- "v_frame",
++ "v_frame 0.5.1",
+ ]
+ 
+ [[package]]
+ name = "bindgen"
+-version = "0.69.5"
++version = "0.72.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "271383c67ccabffb7381723dea0672a673f292304fcb45c01cc648c7a8d58088"
++checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
+ dependencies = [
+  "bitflags",
+  "cexpr",
+  "clang-sys",
+  "itertools",
+- "lazy_static",
+- "lazycell",
+  "proc-macro2",
+  "quote",
+  "regex",
+@@ -438,9 +436,9 @@
+ 
+ [[package]]
+ name = "ffmpeg-sys-the-third"
+-version = "4.0.0+ffmpeg-8.0"
++version = "5.0.0+ffmpeg-8.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7fc211d0448e9ba775923b7cac39c19d350b47b4994b658f096cd0232d09ef97"
++checksum = "b00c204bb97c2b6c0329104c3e8bcf58d4d13cc88a04233326570672e0c2c5c9"
+ dependencies = [
+  "bindgen",
+  "cc",
+@@ -452,9 +450,9 @@
+ 
+ [[package]]
+ name = "ffmpeg-the-third"
+-version = "4.0.1+ffmpeg-8.0"
++version = "5.0.0+ffmpeg-8.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e9a3b90ff7c38b228afb4d1abaf9fce9336acb7c0674f7c99fdb4aee157820bb"
++checksum = "791f0d9315e4f0a0861fa5c8ca8d70a1bd099cce72bff111b4f7ed8d6ebe8ba3"
+ dependencies = [
+  "bitflags",
+  "ffmpeg-sys-the-third",
+@@ -645,18 +643,6 @@
+ ]
+ 
+ [[package]]
+-name = "lazy_static"
+-version = "1.5.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
+-
+-[[package]]
+-name = "lazycell"
+-version = "1.3.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
+-
+-[[package]]
+ name = "leb128fmt"
+ version = "0.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -993,9 +979,9 @@
+ 
+ [[package]]
+ name = "rustc-hash"
+-version = "1.1.0"
++version = "2.1.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
++checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+ 
+ [[package]]
+ name = "rustc_version"
+@@ -1272,6 +1258,12 @@
+ ]
+ 
+ [[package]]
++name = "v_frame"
++version = "0.7.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "06b99be99e91ea12170d453a6547324ef2df3fcd79aaf336f5b1fff88ac89d84"
++
++[[package]]
+ name = "vcpkg"
+ version = "0.2.15"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -1285,7 +1277,7 @@
+ dependencies = [
+  "anyhow",
+  "num-traits",
+- "v_frame",
++ "v_frame 0.5.1",
+ ]
+ 
+ [[package]]
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -57,7 +57,7 @@
+ version = "0.7.2"
+ 
+ [dependencies.av-decoders]
+-version = "0.9.1"
++version = "0.11.1"
+ features = ["ffmpeg"]
+ 
+ [dependencies.av1-grain]
+@@ -80,7 +80,7 @@
+ version = "0.12.0"
+ 
+ [dependencies.ffmpeg]
+-version = "4.0.0"
++version = "5.0.0"
+ features = ["format"]
+ default-features = false
+ package = "ffmpeg-the-third"
 --- a/src/main.rs
 +++ b/src/main.rs
+@@ -336,14 +336,14 @@
+                     iso_setting: iso,
+                     width,
+                     height,
+-                    transfer_function: if trc == AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084
++                    transfer_function: if trc == AVColorTransferCharacteristic::SMPTE2084
+                     {
+                         TransferFunction::SMPTE2084
+                     } else {
+                         TransferFunction::BT1886
+                     },
+                     chroma_grain: chroma,
+-                    full_range: range == AVColorRange::AVCOL_RANGE_JPEG,
++                    full_range: range == AVColorRange::JPEG,
+                     random_seed: None,
+                 },
+             );
 @@ -814,6 +814,9 @@
  }
  
  #[derive(Parser, Debug)]
 +// Names the patched build, so autotranscode can tell it from a stock 0.2.0,
 +// which has no --version at all.
-+#[clap(version = concat!(env!("CARGO_PKG_VERSION"), "+autotranscode.3"))]
++#[clap(version = concat!(env!("CARGO_PKG_VERSION"), "+autotranscode.4"))]
  pub struct Args {
      #[clap(subcommand)]
      command: Commands,
@@ -112,6 +275,32 @@
                  }
  
                  Ok((input, Some(Obu::SequenceHeader(header))))
+--- a/src/parser/sequence.rs
++++ b/src/parser/sequence.rs
+@@ -151,6 +151,7 @@
+         } else {
+             Vec::new()
+         };
++        let input_len = input.len();
+         bits(move |input| {
+             let (input, seq_profile): (_, u8) = bit_parsers::take(3usize)(input)?;
+             let (input, _still_picture) = take_bool_bit(input)?;
+@@ -344,11 +345,11 @@
+             if WRITE {
+                 // Toggle the film grain params present flag
+                 // based on whether we are adding or removing film grain.
++                // The flag is not always in the last byte: when it ends a byte, the
++                // trailing bits (0x80) take a byte of their own after it.
+                 let bit_offset = input.1;
+-                obu_out
+-                    .last_mut()
+-                    .unwrap()
+-                    .set_bit(7 - bit_offset, self.incoming_grain_header.is_some());
++                let byte_index = input_len - input.0.len();
++                obu_out[byte_index].set_bit(7 - bit_offset, self.incoming_grain_header.is_some());
+                 self.packet_out.extend_from_slice(&obu_out);
+                 debug!(
+                     "Writing updated sequence header of size {} to packet_out, total packet size \
 --- a/src/parser.rs
 +++ b/src/parser.rs
 @@ -28,6 +28,17 @@
@@ -227,10 +416,21 @@
          let ictx = reader.input();
          let mut stream_mapping = vec![0; ictx.nb_streams() as _];
          let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as _];
-@@ -290,3 +366,13 @@
+@@ -192,7 +268,8 @@
+         self.writer
+             .as_mut()
+             .unwrap()
+-            .set_metadata(ictx.metadata().to_owned());
++            .metadata_mut()
++            .replace_with(ictx.metadata().to_owned());
+         self.writer.as_mut().unwrap().write_header()?;
+ 
+         for (stream, mut packet) in ictx.packets().filter_map(Result::ok) {
+@@ -289,4 +366,14 @@
+         packet.write_interleaved(self.writer.as_mut().unwrap())?;
          Ok(())
      }
- }
++}
 +
 +/// AV1's get_relative_dist: how far order hint `a` is ahead of `b`.
 +pub(crate) const fn relative_dist(a: u64, b: u64, order_hint_bits: usize) -> i64 {
@@ -240,30 +440,15 @@
 +    let diff = a as i64 - b as i64;
 +    let m = 1i64 << (order_hint_bits - 1);
 +    (diff & (m - 1)) - (diff & m)
-+}
---- a/src/parser/sequence.rs
-+++ b/src/parser/sequence.rs
-@@ -151,6 +151,7 @@
-         } else {
-             Vec::new()
-         };
-+        let input_len = input.len();
-         bits(move |input| {
-             let (input, seq_profile): (_, u8) = bit_parsers::take(3usize)(input)?;
-             let (input, _still_picture) = take_bool_bit(input)?;
-@@ -344,11 +345,11 @@
-             if WRITE {
-                 // Toggle the film grain params present flag
-                 // based on whether we are adding or removing film grain.
-+                // The flag is not always in the last byte: when it ends a byte, the
-+                // trailing bits (0x80) take a byte of their own after it.
-                 let bit_offset = input.1;
--                obu_out
--                    .last_mut()
--                    .unwrap()
--                    .set_bit(7 - bit_offset, self.incoming_grain_header.is_some());
-+                let byte_index = input_len - input.0.len();
-+                obu_out[byte_index].set_bit(7 - bit_offset, self.incoming_grain_header.is_some());
-                 self.packet_out.extend_from_slice(&obu_out);
-                 debug!(
-                     "Writing updated sequence header of size {} to packet_out, total packet size \
+ }
+--- a/src/reader.rs
++++ b/src/reader.rs
+@@ -29,7 +29,7 @@
+     pub fn open<P: AsRef<Path>>(input: P) -> Result<Self> {
+         ffmpeg::init()?;
+ 
+-        let input_ctx = format::input(&input)?;
++        let input_ctx = format::input(input.as_ref())?;
+         let input = input_ctx
+             .streams()
+             .best(media::Type::Video)

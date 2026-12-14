@@ -42,8 +42,8 @@ hardware_decode = "auto"
 ffmpeg = "ffmpeg"
 ffprobe = "ffprobe"
 av1an = "av1an"
-# A source build of SVT-AV1 goes to ~/.local/bin, which is not always on PATH:
-# give the full path if `doctor` cannot find it.
+# "SvtAv1EncApp" finds bootstrap's build in ~/.local/bin before PATH, where a
+# Mac's Homebrew ffmpeg puts another. Give a full path to use a different one.
 svtav1encapp = "SvtAv1EncApp"
 grav1synth = "grav1synth"
 # The grain estimator (scripts/bootstrap.sh svtfg). Also looked for beside

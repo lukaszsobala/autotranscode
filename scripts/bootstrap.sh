@@ -100,7 +100,8 @@ esac
 # Homebrew's FFmpeg 8, for the development files L-SMASH-Works and grav1synth
 # build against. Not its ffmpeg, which is now FFmpeg 9: that removed
 # AVCodec.pix_fmts and AVCodecParser.split, which L-SMASH-Works reads (upstream
-# builds against its own FFmpeg fork), and grav1synth's ffmpeg crate is made for 8.
+# builds against its own FFmpeg fork), and grav1synth's ffmpeg crate, as the patch
+# sets it, supports up to 8.1.
 # ffmpeg@8 is keg-only, so each of the two builds is pointed at it. The ffmpeg
 # autotranscode runs is jellyfin-ffmpeg, see `ffmpeg`.
 BREW_FFMPEG=ffmpeg@8
@@ -114,6 +115,23 @@ brew_ffmpeg_prefix() {
     brew install "$BREW_FFMPEG" >&2 || return 1
   fi
   brew --prefix "$BREW_FFMPEG"
+}
+# Where Homebrew's VapourSynth autoloads plugins. Since it became a Python package
+# (R82), that is the `plugins` link beside its package in the Cellar, pointing at
+# <brew prefix>/lib/pythonX.Y/site-packages/vapoursynth/plugins, which survives
+# upgrades and need not exist yet. Before, it was <brew prefix>/lib/vapoursynth.
+mac_vs_plugins() {
+  local link
+  link=$(find "$(brew --prefix vapoursynth)/libexec/lib" -maxdepth 4 -path \
+    '*/site-packages/vapoursynth/plugins' 2>/dev/null | head -1)
+  if [[ -L $link ]]; then
+    # Resolved by Python, as the target may not exist yet.
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$link"
+  elif [[ -d $link ]]; then
+    printf '%s\n' "$link"
+  else
+    printf '%s\n' "$(brew --prefix)/lib/vapoursynth"
+  fi
 }
 DEPS_APT=(
   build-essential cmake git yasm nasm pkg-config ca-certificates curl gnupg xz-utils
@@ -403,14 +421,27 @@ stage_lsmash() {
   cmake --build "$src/build" -j "$JOBS"
   # Only the plugin: `cmake --install` would also drop l-smash's, obuparse's and
   # xxHash's static libraries and headers into the prefix, which nothing uses.
-  # VapourSynth autoloads plugins from <its libdir>/vapoursynth.
+  # VapourSynth autoloads plugins from <its libdir>/vapoursynth, or on macOS from
+  # where mac_vs_plugins says.
   local plugins="$PREFIX/lib/vapoursynth"
-  [[ $OS == mac ]] && plugins="$(brew --prefix)/lib/vapoursynth"
+  if [[ $OS == mac ]]; then
+    plugins=$(mac_vs_plugins) && [[ -n $plugins ]] \
+      || die "could not tell where VapourSynth loads plugins from"
+  fi
   local built
   built=$(find "$src/build" -maxdepth 1 -name 'libLSMASHSource.*' -type f | head -1)
   [[ -n $built ]] || die "the plugin did not build"
   mkdir -p "$plugins"
   install -m 755 "$built" "$plugins/"
+  # A copy an earlier bootstrap left where VapourSynth no longer looks.
+  if [[ $OS == mac ]]; then
+    local old
+    old="$(brew --prefix)/lib/vapoursynth"
+    if [[ $old != "$plugins" ]]; then
+      rm -f "$old/$(basename "$built")" "$old/LSMASHSource.commit"
+      rmdir "$old" 2>/dev/null || true
+    fi
+  fi
   # The plugin carries no version; this is how `doctor` knows which it is.
   printf '%s\n' "$LSMASH_WORKS_COMMIT" > "$plugins/LSMASHSource.commit"
   log "Installed $(basename "$built") (${LSMASH_WORKS_COMMIT:0:12}) into ${plugins}"

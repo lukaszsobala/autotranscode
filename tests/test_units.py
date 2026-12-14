@@ -27,6 +27,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+from collections.abc import Set
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar, TypeVar
@@ -600,6 +601,11 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def allowed_cores(cores: set[int]):
+    """os.sched_getaffinity answering `cores`, also where it does not exist (macOS)."""
+    return unittest.mock.patch.object(os, "sched_getaffinity", create=True, return_value=cores)
+
+
 def decode_with(chain: Toolchain, codec: str, *, grain: bool = True, times: int = 1,
                 matching: bool = True, width: int = 1920,
                 pix_fmt: str = "yuv420p") -> list[str]:
@@ -614,6 +620,7 @@ def decode_with(chain: Toolchain, codec: str, *, grain: bool = True, times: int 
         if matching:
             stack.enter_context(unittest.mock.patch.object(
                 verify, "_frame_sums", return_value=["0, 0, 0, 1, 100, same"]))
+        argv: list[str] = []
         for _ in range(times):
             argv = verify.decode_args(chain, Path("/x.mkv"), grain=grain)
     return argv
@@ -1106,11 +1113,13 @@ class TestStopAndResume(unittest.TestCase):
             raise KeyboardInterrupt
 
         self._stub_encode(encoded)
-        # Python 3.14's shutil tries copy_file_range before sendfile; keep it to the
-        # one this patches.
+        # shutil copies with fcopyfile on macOS, and Python 3.14's tries
+        # copy_file_range before sendfile on Linux: keep it to the one this patches.
         with unittest.mock.patch.object(pipeline.mux, "mux", fake_mux), \
                 unittest.mock.patch("os.rename", across_filesystems), \
-                unittest.mock.patch("os.sendfile", half_then_stop), \
+                unittest.mock.patch("os.sendfile", half_then_stop, create=True), \
+                unittest.mock.patch("shutil._HAS_FCOPYFILE", False, create=True), \
+                unittest.mock.patch("shutil._USE_CP_SENDFILE", True, create=True), \
                 unittest.mock.patch("shutil._USE_CP_COPY_FILE_RANGE", False, create=True), \
                 self.assertRaises(KeyboardInterrupt):
             pipeline.process_one(self.source, make_chain(), self.cfg)
@@ -1410,6 +1419,25 @@ class TestFfmpegShim(unittest.TestCase):
     def test_anything_else_passes_through_untouched(self):
         other = ["-hide_banner", "-i", "a b.mkv", "-map", "0:v", "-c", "copy", "out.mkv"]
         self.assertEqual(self.argv_seen(*other), other)
+
+
+class TestEncoderShim(unittest.TestCase):
+    """Av1an runs SvtAv1EncApp by name; it must get the one detection chose."""
+
+    def test_the_chosen_encoder_runs_whatever_else_is_on_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("chosen", "other"):
+                (root / name).mkdir()
+                fake = root / name / "SvtAv1EncApp"
+                fake.write_text(f'#!/bin/sh\necho {name} "$@"\n')
+                fake.chmod(0o755)
+            shims = encode.write_encoder_shim(root / "bin", str(root / "chosen" / "SvtAv1EncApp"))
+            env = {**os.environ, "PATH": os.pathsep.join(
+                [str(shims), str(root / "other"), os.environ.get("PATH", "")])}
+            ran = subprocess.run(["SvtAv1EncApp", "--version"], env=env, capture_output=True,
+                                 text=True, check=True)
+            self.assertEqual(ran.stdout.strip(), "chosen --version")
 
 
 class TestFfprobeShim(unittest.TestCase):
@@ -2494,7 +2522,9 @@ class TestToolchainVersions(unittest.TestCase):
     def test_the_manifest_is_complete(self):
         pins = versions.load()
         bootstrap = (Path(__file__).parent.parent / "scripts" / "bootstrap.sh").read_text()
-        stages = re.search(r"all=\((deps [^)]*)\)", bootstrap).group(1).split()
+        listed = re.search(r"all=\((deps [^)]*)\)", bootstrap)
+        assert listed is not None, "bootstrap.sh lists no stages"
+        stages = listed.group(1).split()
         for name, pin in pins.items():
             self.assertIn(pin.stage, stages, name)
         # Every tool versions.py reads has a pin; zimg is only built for VapourSynth.
@@ -2614,13 +2644,18 @@ class TestToolchainVersions(unittest.TestCase):
         script = Path(__file__).parent.parent / "scripts" / "bootstrap.sh"
         with tempfile.TemporaryDirectory() as tmp:
             # A PATH with what the script runs before its stages, and no apt-get.
+            tools_here = {}
             for name in ("awk", "bash", "cut", "dirname", "nproc", "uname"):
-                (Path(tmp) / name).symlink_to(shutil.which(name))
+                found = shutil.which(name)
+                assert found is not None, f"{name} is not on PATH"
+                tools_here[name] = found
+                (Path(tmp) / name).symlink_to(found)
             # find_python finds none here, so every stage named is run.
             env = {"PATH": tmp, "HOME": tmp}
-            deps = subprocess.run([shutil.which("bash"), str(script), "deps"],
+            bash = tools_here["bash"]
+            deps = subprocess.run([bash, str(script), "deps"],
                                   capture_output=True, text=True, env=env)
-            verify = subprocess.run([shutil.which("bash"), str(script), "verify"],
+            verify = subprocess.run([bash, str(script), "verify"],
                                     capture_output=True, text=True, env=env)
         self.assertEqual(deps.returncode, 1)
         self.assertIn("the deps stage installs with apt-get", deps.stderr)
@@ -3716,7 +3751,7 @@ class TestWorkers(unittest.TestCase):
     def test_the_count_reaches_av1an(self):
         cfg = config.Config()
         with unittest.mock.patch.object(encode, "available_memory", return_value=0), \
-                unittest.mock.patch.object(os, "sched_getaffinity", return_value=set(range(12))):
+                allowed_cores(set(range(12))):
             argv = encode.build_command(make_info(), Path("/o.mkv"), make_chain(), cfg, Path("/t"))
         self.assertEqual(argv[argv.index("-w") + 1], "2")
 
@@ -3774,12 +3809,12 @@ class TestInsideAContainer(unittest.TestCase):
     def test_big_cores_are_only_those_this_process_may_use(self):
         with tempfile.TemporaryDirectory() as tmp:
             cpus = self._cpus(Path(tmp), [414] * 4 + [1024] * 4)
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+            with allowed_cores(set(range(8))):
                 self.assertEqual(tools._big_cores(cpus), "4,5,6,7")
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value={0, 1, 6, 7}):
+            with allowed_cores({0, 1, 6, 7}):
                 self.assertEqual(tools._big_cores(cpus), "6,7")
             # Limited to one kind of core: nothing to choose between.
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value={4, 5}):
+            with allowed_cores({4, 5}):
                 self.assertEqual(tools._big_cores(cpus), "")
 
     def test_cores_close_in_speed_are_all_used(self):
@@ -3787,13 +3822,13 @@ class TestInsideAContainer(unittest.TestCase):
         # other two, and the E-cores have two-thirds of their capacity.
         with tempfile.TemporaryDirectory() as tmp:
             cpus = self._cpus(Path(tmp), [1005, 1024, 1005, 1024, 676, 676, 676, 676])
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+            with allowed_cores(set(range(8))):
                 self.assertEqual(tools._big_cores(cpus), "")
 
     def test_big_cores_need_not_be_exactly_equal(self):
         with tempfile.TemporaryDirectory() as tmp:
             cpus = self._cpus(Path(tmp), [414] * 4 + [1024, 1024, 981, 981])
-            with unittest.mock.patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+            with allowed_cores(set(range(8))):
                 self.assertEqual(tools._big_cores(cpus), "4,5,6,7")
 
 
@@ -4822,13 +4857,13 @@ class TestStopAfterTheEncode(unittest.TestCase):
                     unittest.mock.patch.object(grain, "measure", return_value=denoised), \
                     unittest.mock.patch.object(pipeline, "_keep_scenes") as keep:
                 self.cfg.grain.denoise_before_encode = first
-                self.cfg.encode.crf = 29.0
+                self.cfg.encode.crf = 29
                 self.grain.side_effect = KeyboardInterrupt
                 with self.assertRaises(KeyboardInterrupt):
                     self._run()
                 before = " ".join(encode.svt_params(self.info, self.cfg, make_chain()))
                 self.cfg.grain.denoise_before_encode = not first
-                self.cfg.encode.crf = 31.0
+                self.cfg.encode.crf = 31
                 self.grain.side_effect = lambda _read, base, *_args: (base, None)
                 record = self._run()
                 self.assertEqual(record.denoise, "hqdn3d=1:1:6:6" if first else "")
@@ -5144,6 +5179,20 @@ class TestClean(unittest.TestCase):
         (self.root / "out" / f"Film{self.cfg.output.suffix}.mkv").write_bytes(b"o")
         self.assertFalse(self._plan()[work].remove, "without the library, the root is unknown")
         self.assertTrue(self._plan(source)[work].remove)
+
+    def test_a_library_named_through_a_link_still_finds_its_output(self):
+        # A work directory records its source resolved; the library may be named
+        # through a link, as anything under macOS's /var is.
+        self.cfg.output.directory = str(self.root / "out")
+        link = self.root / "linked-library"
+        link.symlink_to(self.library)
+        source = link / self._film().name
+        work = self._work(source)
+        (self.root / "out").mkdir()
+        (self.root / "out" / f"Film{self.cfg.output.suffix}.mkv").write_bytes(b"o")
+        entries = clean.plan(self.cfg, self.chain, self.ledger, [source],
+                             pipeline.library_roots([link]))
+        self.assertTrue({entry.path: entry for entry in entries}[work].remove)
 
     def test_partial_outputs_are_removed(self):
         source = self._film()
@@ -5715,7 +5764,9 @@ class TestSceneCalibration(unittest.TestCase):
         self.assertAlmostEqual(scenegrain.shrink(0.03, 0.05, 10_000), 0.05, places=2)
 
     def energies(self, frames: int, wanted: float, under: float, added: float):
-        return scenegrain.Energies(frames, (wanted,) * 3, (under,) * 3, (under + added,) * 3)
+        grainy = under + added
+        return scenegrain.Energies(frames, (wanted, wanted, wanted), (under, under, under),
+                                   (grainy, grainy, grainy))
 
     def test_the_film_factor_weighs_every_measured_frame_alike(self):
         found = {0: self.energies(4, 10.0, 1.0, 9.0), 1: self.energies(12, 10.0, 1.0, 36.0)}
@@ -5980,6 +6031,24 @@ class TestSvtfgDependency(unittest.TestCase):
                 # A path in the config is taken as it is, not looked for elsewhere.
                 self.assertIsNone(tools._find("/opt/av1an", tools._cargo_bin()))
 
+    def test_our_encoder_comes_before_the_one_on_path(self):
+        # Homebrew's SVT-AV1 came first on PATH, older than the pinned build that
+        # bootstrap put in ~/.local/bin.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".local" / "bin").mkdir(parents=True)
+            ours = home / ".local" / "bin" / "SvtAv1EncApp"
+            (home / "brew").mkdir()
+            theirs = str(home / "brew" / "SvtAv1EncApp")
+            Path(theirs).write_text("")
+            with unittest.mock.patch.object(tools.shutil, "which", return_value=theirs), \
+                    unittest.mock.patch.object(tools.Path, "home", return_value=home):
+                self.assertEqual(tools._find_svtav1("SvtAv1EncApp"), theirs)
+                ours.write_text("")
+                self.assertEqual(tools._find_svtav1("SvtAv1EncApp"), str(ours))
+                # A path in the config still wins.
+                self.assertEqual(tools._find_svtav1(theirs), theirs)
+
     def test_an_unrecorded_build_is_unknown(self):
         checks = {c.pin.name: c for c in versions.check(tested_chain(svtfg_commit=""))}
         self.assertEqual(checks["svtfg"].status, "unknown")
@@ -5999,7 +6068,7 @@ class TestSvtfgDependency(unittest.TestCase):
 class TestHardwareDecode(unittest.TestCase):
     """Hardware decoders beyond Rockchip's, each kept only where it matches software."""
 
-    def sums(self, wrong: set[str] = frozenset(), broken: set[str] = frozenset()):
+    def sums(self, wrong: Set[str] = frozenset(), broken: Set[str] = frozenset()):
         calls: list[list[str]] = []
 
         def fake(chain, path, decode, start, pix_fmt):
@@ -6198,7 +6267,8 @@ class TestHardwareDecode(unittest.TestCase):
 
     def test_a_failure_in_software_or_during_a_stop_is_not_retried(self):
         failure = CommandError(["ffmpeg"], 1, "No space left on device")
-        for kwargs in ({"hardware": ()}, {"stopped": True}):
+        cases: tuple[dict[str, Any], ...] = ({"hardware": ()}, {"stopped": True})
+        for kwargs in cases:
             with self.assertRaises(CommandError):
                 self.fall_back(failure, **kwargs)
             self.assertEqual(len(self.tried), 1, kwargs)
@@ -6340,10 +6410,10 @@ class TestHardwareDecode(unittest.TestCase):
             with unittest.mock.patch.object(tools, "_capture", return_value=said):
                 self.assertEqual(tools._vulkan_video("ffmpeg"), expected)
 
-    def chain_with(self, setting: str, hwaccels: set[str], devices: set[str] = frozenset(),
-                   rkmpp: set[str] = frozenset(),
-                   opens: set[str] = frozenset(config.HARDWARE_DECODERS),
-                   vulkan: set[str] = frozenset(), intel: bool = True) -> tuple[str, ...]:
+    def chain_with(self, setting: str, hwaccels: set[str], devices: Set[str] = frozenset(),
+                   rkmpp: Set[str] = frozenset(),
+                   opens: Set[str] = frozenset(config.HARDWARE_DECODERS),
+                   vulkan: Set[str] = frozenset(), intel: bool = True) -> tuple[str, ...]:
         chain = make_chain(hwaccels=hwaccels, rkmpp_decoders=set(rkmpp),
                            vulkan_codecs=set(vulkan), vulkan_intel=intel)
         with tempfile.TemporaryDirectory() as tmp:
@@ -6410,7 +6480,7 @@ class TestRegrain(unittest.TestCase):
         found, strangers = regrain.targets([self.out / "B.av1.mkv", self.root / "x.mkv"],
                                            self.ledger)
         self.assertEqual(([t.source for t in found], strangers),
-                         ([Path("/lib/B.mkv")], [self.root / "x.mkv"]))
+                         ([Path("/lib/B.mkv")], [(self.root / "x.mkv").resolve()]))
 
     def test_no_inputs_means_every_finished_film(self):
         found, _ = regrain.targets([], self.ledger)
@@ -6429,7 +6499,7 @@ class TestRegrain(unittest.TestCase):
         work.assert_not_called()
 
     @staticmethod
-    def _remux(found, film, aspect="", rest=Path("/rest.mkv")):
+    def _remux(found, film, aspect="", rest: Path | None = Path("/rest.mkv")):
         return regrain.remux_command(make_chain(), rest, found, film, Path("/new.mkv"),
                                      Path("/base.mkv"), aspect, Path("/o.part"))
 
@@ -6770,6 +6840,7 @@ class TestStagedRegrain(unittest.TestCase):
         grain = patches.pop("film_grain", (work / "grainy.mkv", work / "grain.tbl"))
         defaults.pop("film_grain", None)
         with contextlib.ExitStack() as stack:
+            how: dict[str, Any]
             for name, value in defaults.items():
                 how = ({"side_effect": value} if isinstance(value, BaseException)
                        else {"return_value": value})
@@ -6902,11 +6973,14 @@ class TestRegrainScenes(unittest.TestCase):
                  "frames": 1, "grain": "not this"}
         text = cuts.attachment_text([0, 12], 30, "svtfg abc", about)
         kept = cuts.parse(text, 30)
+        assert kept is not None
         self.assertEqual((kept.starts, kept.grain), ([0, 12], "svtfg abc"))
         # Its own keys are never overwritten by the notes.
         self.assertEqual(kept.about, {"encode": {"svt_params": "--preset 4"},
                                       "calibration": {"film": [1.2]}})
-        self.assertEqual(cuts.parse(cuts.attachment_text([0], 5), 5).about, {})
+        bare = cuts.parse(cuts.attachment_text([0], 5), 5)
+        assert bare is not None
+        self.assertEqual(bare.about, {})
 
     def test_a_regrain_keeps_the_encode_and_replaces_the_calibration(self):
         old = cuts.attachment_text([0, 12], 30, "svtfg old", {
@@ -6915,7 +6989,7 @@ class TestRegrainScenes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertNotIn("calibration", regrain.notes(old, Path(tmp)))
             grain.keep_calibration(Path(tmp), (2.6, 1.0, 1.0), True, (2.6, 1.0, 1.0))
-            notes = regrain.notes(old, Path(tmp))
+            notes: dict[str, Any] = regrain.notes(old, Path(tmp))
         self.assertEqual(notes["encode"], {"svt_params": "--crf 29"})
         self.assertEqual(notes["source"], {"name": "s.mkv"})
         self.assertEqual(notes["calibration"]["film"], [2.6, 1.0, 1.0])
@@ -6927,7 +7001,7 @@ class TestRegrainScenes(unittest.TestCase):
         argv = encode.build_command(info, Path("/o.mkv"), make_chain(), config.Config(),
                                     Path("/w"))
         with tempfile.TemporaryDirectory() as tmp:
-            notes = pipeline.film_notes(info, argv, make_chain(), Path(tmp))
+            notes: dict[str, Any] = pipeline.film_notes(info, argv, make_chain(), Path(tmp))
             self.assertNotIn("calibration", notes)
             grain.keep_calibration(Path(tmp), (0.9, 1.0, 1.0), True, (0.9, 1.0, 1.0))
             self.assertIn("calibration",
@@ -6985,8 +7059,10 @@ class TestSvtEstimate(unittest.TestCase):
         return grain.estimate_with_svt(make_info(), make_chain(), config.Config(), work)
 
     def test_a_failed_encode_or_read_is_an_error(self):
-        for how in ({"exit_code": 1}, {"frames": {"side_effect": CommandError(["x"], 1, "y")}},
-                    {"frames": {"side_effect": OSError("y")}}):
+        cases: tuple[dict[str, Any], ...] = (
+            {"exit_code": 1}, {"frames": {"side_effect": CommandError(["x"], 1, "y")}},
+            {"frames": {"side_effect": OSError("y")}})
+        for how in cases:
             with self.subTest(how), self.assertRaises(grain.EstimateFailed):
                 self._estimate(self._svt, **how)
 

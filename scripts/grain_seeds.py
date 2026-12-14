@@ -99,7 +99,7 @@ def score_level(correlation: float, pool: concurrent.futures.Executor) -> list[i
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--out", type=Path, default=ROOT / "autotranscode" / "grain_seeds.json")
     args = parser.parse_args()

@@ -583,6 +583,7 @@ def frame_sums(source: list[np.ndarray] | None, base: list[np.ndarray],
     out = Sums.empty()
     if not blocks:
         return out
+    bins = np.zeros(0, dtype=int)   # luma's, set by plane 0 before any use
     for plane in range(3):
         step = 1 if plane == 0 else 2
         size = BLOCK // step

@@ -49,7 +49,7 @@ class Toolchain:
     ffmpeg_version: str = ""
     svtav1_version: str = ""
     av1an_version: str = ""
-    # "0.2.0+autotranscode.3" from the patched build; "" from any other, which has
+    # "0.2.0+autotranscode.4" from the patched build; "" from any other, which has
     # no --version. See versions.py.
     grav1synth_version: str = ""
     mkvmerge_version: str = ""
@@ -147,6 +147,16 @@ def _find(configured: str, *places: Path) -> str | None:
     if "/" in configured:
         return None
     return next((str(p / configured) for p in places if (p / configured).is_file()), None)
+
+
+def _find_svtav1(configured: str) -> str | None:
+    """SvtAv1EncApp: bootstrap's build in ~/.local/bin before PATH, unless the config
+    names a path. Homebrew's ffmpeg brings Homebrew's SVT-AV1, which comes first on
+    a Mac's PATH and is seldom the tested version: `doctor` called the encoder too
+    old with the pinned one installed."""
+    if configured == "SvtAv1EncApp" and (ours := _local_bin() / configured).is_file():
+        return str(ours)
+    return _find(configured, _local_bin())
 
 
 def _cargo_bin() -> Path:
@@ -260,9 +270,11 @@ def _big_cores(cpus: Path = Path("/sys/devices/system/cpu")) -> str:
     all of them. Only cores this process may run on: taskset refuses any other,
     and a container or service limited to some cores would fail every measurement.
     """
+    # Not on every system (macOS has none): looked up, not named.
+    affinity = getattr(os, "sched_getaffinity", None)
     try:
-        allowed = os.sched_getaffinity(0)
-    except (AttributeError, OSError):
+        allowed = affinity(0) if affinity else None
+    except OSError:
         allowed = None
     capacity: dict[int, int] = {}
     for path in cpus.glob("cpu[0-9]*/cpu_capacity"):
@@ -292,7 +304,7 @@ def detect(cfg: Config) -> Toolchain:
         ffmpeg=ffmpeg,
         ffprobe=ffprobe,
         av1an=_find(cfg.paths.av1an, _cargo_bin()),
-        svtav1encapp=_find(cfg.paths.svtav1encapp, _local_bin()),
+        svtav1encapp=_find_svtav1(cfg.paths.svtav1encapp),
         grav1synth=_find(cfg.paths.grav1synth, _cargo_bin()),
         mkvmerge=_which(cfg.paths.mkvmerge),
     )
