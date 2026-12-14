@@ -258,6 +258,12 @@ def stop_signals() -> Iterator[StopRequest]:
             signal.signal(sig, handler)
 
 
+# What macOS leaves beside each file it copies to a disk without its metadata:
+# "._Film.mkv", 4 KB of Finder data, which ffprobe cannot read. Left out of a
+# folder's videos, so it is not a failure in every run.
+APPLEDOUBLE = "._"
+
+
 def discover(inputs: list[Path], cfg: Config) -> list[Path]:
     """Expand files, directories and .txt lists into a sorted list of media files."""
     extensions = {ext.lower() for ext in cfg.library.extensions}
@@ -270,6 +276,7 @@ def discover(inputs: list[Path], cfg: Config) -> list[Path]:
             found += [
                 p for p in sorted(entry.glob(pattern))
                 if p.is_file() and p.suffix.lower() in extensions
+                and not p.name.startswith(APPLEDOUBLE)
             ]
         elif entry.suffix.lower() == ".txt":
             for line in entry.read_text(encoding="utf-8").splitlines():

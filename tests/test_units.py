@@ -501,6 +501,17 @@ class TestDiscovery(unittest.TestCase):
             self.assertEqual([p.name for p in pipeline.discover([root], cfg)], ["a.mkv"])
 
 
+    def test_macos_metadata_files_are_not_videos(self):
+        # A library copied from a Mac had "._<film>.mkv" beside the film: 4 KB of
+        # Finder data that failed in the run as a video ffprobe could not read.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Film.mkv").write_bytes(b"x")
+            (root / "._Film.mkv").write_bytes(b"\x00\x05\x16\x07")
+            self.assertEqual([p.name for p in pipeline.discover([root], config.Config())],
+                             ["Film.mkv"])
+
+
 class TestLedger(unittest.TestCase):
     def test_a_newer_versions_field_does_not_lose_the_record(self):
         with tempfile.TemporaryDirectory() as tmp:
