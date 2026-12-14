@@ -15,13 +15,16 @@ What it finds:
   right: the same packets, tracks, tags, dispositions and chapters, the video,
   the audio and the rest each read from an opening of the file of its own, so
   the muxer is handed them in step.
-- Holes: stretches of the picture or of a sound track with no packets.
+- Holes: stretches of the picture or of a sound track with no packets, or a
+  track with none at all.
 - A sound track that starts or ends well apart from the picture, or a picture
   that ends before its sound: an encode cut short.
 
 No remux puts the last two right. The file's source, when the ledger knows it
 and it is still there, is read through as well, to tell what the encode lost
-from what it was given: a source with a gap in its sound passes it on.
+from what it was given: a source with a gap in its sound passes it on. Only the
+same track's problem in the source counts, and only when it is no smaller: the
+source's 2-second hole does not excuse a 30-second one.
 
 A file put right must hold every track's packets as the old one did, and keep in
 step, before it takes the old one's place, with its modification time, so a
@@ -103,19 +106,27 @@ class Scan:
 @dataclass(frozen=True, slots=True)
 class Problem:
     """Something wrong with a file that a remux cannot put right."""
-    what: str       # "hole", "late", "early" (a sound track's) or "short" (the picture)
+    what: str       # "hole", "empty" (no packets), "late" or "early" (a sound
+                    # track's start or end), or "short" (the picture's end)
     kind: str       # the kind of track it is in, "video" or "audio"
     at: float       # seconds from the picture's start to the hole, or to the track's edge
     seconds: float  # how long the hole is, or how far apart the track's edge
+    # Which sound track, counted among the sound tracks from 0: the mux carries
+    # every one of the source's, in its order, where their indices may change.
+    track: int = 0
 
     def __str__(self) -> str:
+        sound = f"sound track {self.track + 1}"
+        if self.what == "empty":
+            return f"{sound} has no packets" if self.kind == "audio" \
+                else "the picture has no packets"
         if self.what == "hole":
-            name = "picture" if self.kind == "video" else "sound"
-            return f"no {name} for {self.seconds:.1f}s at {_clock(self.at)}"
+            name = sound if self.kind == "audio" else "the picture"
+            return f"{name} has nothing for {self.seconds:.1f}s at {_clock(self.at)}"
         if self.what == "late":
-            return f"a sound track starts {self.seconds:.0f}s after the picture"
+            return f"{sound} starts {self.seconds:.0f}s after the picture"
         if self.what == "early":
-            return f"a sound track ends {self.seconds:.0f}s before the picture"
+            return f"{sound} ends {self.seconds:.0f}s before the picture"
         return f"the picture ends {self.seconds:.0f}s before the sound"
 
 
@@ -204,25 +215,26 @@ def _span(seen: tuple[int, int, str, str]) -> tuple[float, float] | None:
 def problems(found: Scan, tracks: list[regrain.Track]) -> list[Problem]:
     """What is wrong with the file `found` was read from, whose tracks are
     `tracks`, that a remux cannot put right; places counted from its picture's
-    start."""
+    start. A picture or sound track with no packets (that have a time) is one."""
     film = regrain.film_track(tracks).index
     span = _span(found.tracks[film]) if film in found.tracks else None
     if span is None:
-        return []
+        return [Problem("empty", "video", 0.0, 0.0)]
     start, end = span
-    kinds = {track.index: track.kind for track in tracks}
-    out = [Problem("hole", kinds[index], at - start, seconds)
+    sounds = [track.index for track in tracks if track.kind == "audio"]
+    out = [Problem("hole", "audio" if index in sounds else "video", at - start, seconds,
+                   sounds.index(index) if index in sounds else 0)
            for index, holes in found.holes.items() for at, seconds in holes]
     ends = []
-    for track in tracks:
-        sound = _span(found.tracks[track.index]) \
-            if track.kind == "audio" and track.index in found.tracks else None
+    for number, index in enumerate(sounds):
+        sound = _span(found.tracks[index]) if index in found.tracks else None
         if sound is None:
+            out.append(Problem("empty", "audio", 0.0, 0.0, number))
             continue
         if sound[0] - start > APART:
-            out.append(Problem("late", "audio", sound[0] - start, sound[0] - start))
+            out.append(Problem("late", "audio", sound[0] - start, sound[0] - start, number))
         if end - sound[1] > APART:
-            out.append(Problem("early", "audio", sound[1] - start, end - sound[1]))
+            out.append(Problem("early", "audio", sound[1] - start, end - sound[1], number))
         ends.append(sound[1])
     if ends and max(ends) - end > APART:
         out.append(Problem("short", "video", end - start, max(ends) - end))
@@ -230,12 +242,16 @@ def problems(found: Scan, tracks: list[regrain.Track]) -> list[Problem]:
 
 
 def in_source(problem: Problem, theirs: list[Problem]) -> bool:
-    """Whether the source had `problem` too, `theirs` being the source's."""
+    """Whether the source had `problem` too, `theirs` being the source's: in the
+    same track, and no worse there. A hole must lie within one of the source's,
+    give or take SAME_PLACE."""
     for other in theirs:
-        if (other.what, other.kind) != (problem.what, problem.kind):
+        if (other.what, other.kind, other.track) != (problem.what, problem.kind,
+                                                     problem.track):
             continue
         if problem.what == "hole":
-            if other.at - SAME_PLACE <= problem.at <= other.at + other.seconds + SAME_PLACE:
+            if other.at - SAME_PLACE <= problem.at and \
+                    problem.at + problem.seconds <= other.at + other.seconds + SAME_PLACE:
                 return True
         elif other.seconds >= problem.seconds - SAME_PLACE:
             return True

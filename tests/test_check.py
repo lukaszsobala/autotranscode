@@ -25,6 +25,9 @@ TRACKS = [regrain.Track(0, "video", "av1", False, flags=("default",)),
 
 KINDS = {0: "video", 1: "audio", 2: "audio", 3: "subtitle", 4: "attachment"}
 
+# TRACKS' picture and both sound tracks, a hundred seconds each.
+WHOLE = {index: (9, 9, "0", "100") for index in (0, 1, 2)}
+
 
 def packet(index: int, at: float, size: int = 100) -> str:
     return f"stream_index={index}|dts_time={at:.6f}|size={size}"
@@ -131,22 +134,39 @@ def scanned(tracks, holes=None, lead=0.0):
 
 class TestProblems(unittest.TestCase):
     def test_holes_are_placed_from_the_start_of_the_picture(self):
-        found = scanned({0: (9, 9, "1.0", "100.0"), 1: (9, 9, "1.0", "100.0")},
+        found = scanned({index: (9, 9, "1.0", "100.0") for index in (0, 1, 2)},
                         {1: [(61.0, 1.5)]})
         self.assertEqual(check.problems(found, TRACKS),
                          [check.Problem("hole", "audio", 60.0, 1.5)])
-        self.assertEqual(str(check.problems(found, TRACKS)[0]), "no sound for 1.5s at 0:01:00")
+        self.assertEqual(str(check.problems(found, TRACKS)[0]),
+                         "sound track 1 has nothing for 1.5s at 0:01:00")
+
+    def test_problems_name_their_sound_track_by_its_place_among_the_sound(self):
+        found = scanned(WHOLE, {2: [(30.0, 2.0)], 0: [(50.0, 3.0)]})
+        self.assertEqual([str(p) for p in check.problems(found, TRACKS)],
+                         ["sound track 2 has nothing for 2.0s at 0:00:30",
+                          "the picture has nothing for 3.0s at 0:00:50"])
+
+    def test_a_track_with_no_packets_is_a_problem(self):
+        # Declared in the header, but nothing of it in the file.
+        found = scanned({0: WHOLE[0], 1: WHOLE[1], 2: (3, 30, "N/A", "N/A")})
+        self.assertEqual([str(p) for p in check.problems(found, TRACKS)],
+                         ["sound track 2 has no packets"])
+        self.assertEqual([str(p) for p in check.problems(scanned({0: WHOLE[0]}), TRACKS)],
+                         ["sound track 1 has no packets", "sound track 2 has no packets"])
+        self.assertEqual([str(p) for p in check.problems(scanned({1: WHOLE[1]}), TRACKS)],
+                         ["the picture has no packets"])
 
     def test_sound_cut_short_or_starting_late_and_a_picture_cut_short(self):
         found = scanned({0: (9, 9, "0", "100"), 1: (9, 9, "0", "90"), 2: (9, 9, "8", "100")})
         self.assertEqual([(p.what, p.seconds) for p in check.problems(found, TRACKS)],
                          [("late", 8.0), ("early", 10.0)])
-        cut = scanned({0: (9, 9, "0", "60"), 1: (9, 9, "0", "100")})
+        cut = scanned({**WHOLE, 0: (9, 9, "0", "60")})
         self.assertEqual([str(p) for p in check.problems(cut, TRACKS)],
                          ["the picture ends 40s before the sound"])
 
     def test_tracks_a_moment_apart_are_fine(self):
-        found = scanned({0: (9, 9, "0", "100"), 1: (9, 9, "0.5", "97"),
+        found = scanned({**WHOLE, 1: (9, 9, "0.5", "97"),
                          3: (9, 9, "60", "61")})   # a subtitle's span is no matter
         self.assertEqual(check.problems(found, TRACKS), [])
 
@@ -158,6 +178,26 @@ class TestProblems(unittest.TestCase):
         early = check.Problem("early", "audio", 90.0, 10.0)
         self.assertTrue(check.in_source(early, [check.Problem("early", "audio", 90.2, 9.6)]))
         self.assertFalse(check.in_source(early, [check.Problem("early", "audio", 96, 4.0)]))
+
+    def test_a_source_hole_excuses_no_longer_one(self):
+        theirs = [check.Problem("hole", "audio", 60.0, 2.0)]
+        self.assertTrue(check.in_source(check.Problem("hole", "audio", 60.0, 2.5), theirs))
+        self.assertFalse(check.in_source(check.Problem("hole", "audio", 60.0, 30.0), theirs))
+        self.assertFalse(check.in_source(check.Problem("hole", "audio", 58.0, 4.0), theirs))
+
+    def test_only_the_same_sound_track_of_the_source_excuses(self):
+        # The source's first sound track ending 20 s early says nothing of the
+        # second's ending 15 s early in the encode.
+        theirs = [check.Problem("early", "audio", 80.0, 20.0, track=0)]
+        self.assertFalse(check.in_source(check.Problem("early", "audio", 85.0, 15.0, track=1),
+                                         theirs))
+        self.assertTrue(check.in_source(check.Problem("early", "audio", 85.0, 15.0, track=0),
+                                        theirs))
+
+    def test_an_empty_track_is_excused_only_by_the_same_one_empty(self):
+        empty = check.Problem("empty", "audio", 0.0, 0.0, track=1)
+        self.assertTrue(check.in_source(empty, [check.Problem("empty", "audio", 0, 0, 1)]))
+        self.assertFalse(check.in_source(empty, [check.Problem("empty", "audio", 0, 0, 0)]))
 
 
 class TestCheckOne(unittest.TestCase):
@@ -180,8 +220,8 @@ class TestCheckOne(unittest.TestCase):
         self.ledger = Ledger(self.cfg.state_path)
         self.ledger.record(self.source, Record(str(self.source), "done",
                                                output=str(self.film), output_bytes=3))
-        self.bad = check.Scan(108.0, 57, {0: (1, 1, "0", "0")})
-        self.good = check.Scan(0.0, 0, {0: (1, 1, "0", "0")})
+        self.bad = check.Scan(108.0, 57, WHOLE)
+        self.good = check.Scan(0.0, 0, WHOLE)
 
     def _check(self, scans, *, write=b"new!", fix=True, meanwhile=None, theirs=()):
         def fake_run(argv, **_kwargs):
@@ -303,7 +343,7 @@ class TestCheckOne(unittest.TestCase):
                 self.assertEqual(verdict.outcome, "skipped: no video")
 
     def test_damage_is_what_the_source_had_not(self):
-        holed = check.Scan(0.0, 0, {0: (9, 9, "0", "100"), 1: (9, 9, "0", "100")},
+        holed = check.Scan(0.0, 0, WHOLE,
                            {1: [(30.0, 3.0), (70.0, 2.0)]})
         theirs = [check.Problem("hole", "audio", 70.5, 1.0)]
         verdict, _, source = self._check([holed], fix=False, theirs=theirs)
@@ -313,7 +353,7 @@ class TestCheckOne(unittest.TestCase):
 
     def test_without_a_source_everything_found_counts(self):
         self.source.unlink()
-        holed = check.Scan(0.0, 0, {0: (9, 9, "0", "100"), 1: (9, 9, "0", "100")},
+        holed = check.Scan(0.0, 0, WHOLE,
                            {1: [(70.0, 2.0)]})
         verdict, _, source = self._check([holed], fix=False)
         self.assertEqual(len(verdict.damage), 1)
@@ -325,7 +365,7 @@ class TestAfterMux(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             muxed = Path(tmp) / "F.av1.mkv.part"
             muxed.write_bytes(b"muxed")
-            bad = check.Scan(30.0, 2, {0: (9, 9, "0", "100"), 1: (9, 9, "0", "100")},
+            bad = check.Scan(30.0, 2, WHOLE,
                              {1: [(30.0, 3.0), (70.0, 2.0)]})
 
             def rewrite(_chain, _path, _found, _before, part):
@@ -343,7 +383,7 @@ class TestAfterMux(unittest.TestCase):
         self.assertEqual(damage, [check.Problem("hole", "audio", 30.0, 3.0)])
 
     def test_a_sound_new_encode_is_left_and_its_source_not_read(self):
-        good = check.Scan(0.0, 0, {0: (9, 9, "0", "100"), 1: (9, 9, "0", "100")})
+        good = check.Scan(0.0, 0, WHOLE)
         with unittest.mock.patch.object(regrain, "tracks", return_value=TRACKS), \
                 unittest.mock.patch.object(check, "scan", return_value=good), \
                 unittest.mock.patch.object(check, "rewrite") as rewrite, \
