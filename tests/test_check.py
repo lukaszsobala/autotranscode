@@ -35,7 +35,7 @@ def packet(index: int, at: float, size: int = 100) -> str:
 
 class TestMeasure(unittest.TestCase):
     def test_sound_written_ahead_is_measured_and_its_stretches_counted(self):
-        # As the mux wrote one film: while the subtitles were quiet, the sound ran
+        # As the mux of 0.4.10 wrote a film: while the subtitles were quiet, the sound ran
         # on ahead of the picture, then fell back into step when one came.
         lines = [packet(1, 0.0), packet(0, 0.0),
                  *(packet(1, t / 10) for t in range(1, 300)),   # 30 s of sound first
@@ -220,7 +220,7 @@ class TestCheckOne(unittest.TestCase):
         self.ledger = Ledger(self.cfg.state_path)
         self.ledger.record(self.source, Record(str(self.source), "done",
                                                output=str(self.film), output_bytes=3))
-        self.bad = check.Scan(108.0, 57, WHOLE)
+        self.bad = check.Scan(100.0, 50, WHOLE)
         self.good = check.Scan(0.0, 0, WHOLE)
 
     def _check(self, scans, *, write=b"new!", fix=True, meanwhile=None, theirs=()):
@@ -251,8 +251,8 @@ class TestCheckOne(unittest.TestCase):
 
     def test_without_fix_it_says_so_and_writes_nothing(self):
         verdict, _, _ = self._check([self.bad], fix=False)
-        self.assertEqual(verdict.outcome, "to fix: the sound runs up to 108s ahead of the "
-                                          "picture in 57 places")
+        self.assertEqual(verdict.outcome, "to fix: the sound runs up to 100s ahead of the "
+                                          "picture in 50 places")
         self.assertEqual(self.film.read_bytes(), b"old")
         self.assertEqual(self._sizes(), [3])
 
@@ -395,7 +395,7 @@ class TestAfterMux(unittest.TestCase):
 
 class TestConfirm(unittest.TestCase):
     def test_a_lost_packet_fails_the_confirmation(self):
-        before = check.Scan(108.0, 1, {0: (10, 1000, "0", "9"), 1: (5, 50, "0", "9")})
+        before = check.Scan(100.0, 1, {0: (10, 1000, "0", "9"), 1: (5, 50, "0", "9")})
         after = check.Scan(0.0, 0, {0: (10, 1000, "0", "9"), 1: (4, 40, "0", "8")})
         with unittest.mock.patch.object(regrain, "tracks", return_value=TRACKS), \
                 unittest.mock.patch.object(check, "scan", return_value=after), \

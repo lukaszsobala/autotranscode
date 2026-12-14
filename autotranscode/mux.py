@@ -38,8 +38,8 @@ OPUS_LAYOUTS = {"5.1(side)": "5.1", "5.0(side)": "5.0", "quad(side)": "quad"}
 # ahead of the picture. ffmpeg reads ahead only the input a track still waits on:
 # while a subtitle track had nothing to show, it read the source alone, its audio
 # piling up while the encode's video stood still, and after 10 s
-# (max_interleave_delta) the muxer wrote the audio without it. One film came out
-# with 57 such stretches, the audio as much as 108 s ahead; a player that seeks
+# (max_interleave_delta) the muxer wrote the audio without it, ahead of its
+# picture by as long as the subtitles stayed quiet; a player that seeks
 # lands on a picture whose sound it has already passed, and stays silent until it
 # catches up. An attachment, which never sends a packet, waits all film long: with
 # one mapped from the audio's input, the whole film's sound came before its

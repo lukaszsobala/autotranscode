@@ -73,15 +73,15 @@ for the audio, chapters and tags, and again for the subtitles and attachments.
 ffmpeg 8 reads ahead only the input a track of the output still waits on. With
 the subtitles read beside the audio, a quiet stretch in the subtitles had it read
 the source alone, the audio piling up while the encode's video stood still, and
-after 10 s (`max_interleave_delta`) the muxer wrote the audio without it. One
-film had 57 such stretches, the audio up to 108 s ahead of its picture, as long
-as its subtitles were quiet; an attachment, which never sends a packet, waits all
+after 10 s (`max_interleave_delta`) the muxer wrote the audio without it, ahead
+of its picture by as long as the subtitles stayed quiet, minutes at a time in a
+film with sparse subtitles; an attachment, which never sends a packet, waits all
 film long, and `regrain`'s remux, with the scene list among the attachments, put
 the whole film's sound before its picture. Every packet was there, but a player
 that seeks lands on a picture whose sound it has already passed, and plays it
 silent until it catches up. Read from an input of their own, the sparse tracks
 are the ones ffmpeg reads ahead for, and the audio and video keep step (at most
-0.0 s apart in the same films). `regrain` does the same.
+0.0 s apart). `regrain` does the same.
 
 **Checking a finished file.** `autotranscode check` reads each file's packets
 through once. It measures how far the sound runs ahead of the picture, and with

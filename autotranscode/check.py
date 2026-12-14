@@ -59,8 +59,8 @@ from .util import (
 )
 
 # How far the sound may run ahead of the picture, in seconds. A muxer writing in
-# step keeps it to a fraction of a second; the films it was written for had it
-# at 5 to 9000.
+# step keeps it to a fraction of a second; the mux of 0.4.10 and earlier let it
+# reach minutes, or the whole film.
 LEAD_LIMIT = 2.0
 
 # The longest wait between two packets of a track that is not a hole, in seconds,

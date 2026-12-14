@@ -1712,8 +1712,8 @@ class TestMuxOutput(unittest.TestCase):
 
     def test_subtitles_are_read_from_a_second_opening_of_the_source(self):
         # Read with the audio, a subtitle track with nothing to show had ffmpeg read
-        # the source alone: one film's sound came out up to 108 s ahead of its
-        # picture, and a player lost the sound after a seek.
+        # the source alone: the sound came out minutes ahead of its picture,
+        # and a player lost the sound after a seek.
         argv = self._mux("subrip", "hdmv_pgs_subtitle")
         source = str(make_info().path)
         self.assertEqual(self._inputs(argv), ["/w/encoded.mkv", source, source])
