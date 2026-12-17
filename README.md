@@ -54,6 +54,7 @@ was.
 | `regrain` | Give finished encodes the current grain without encoding them again |
 | `check` | Read finished encodes through for damage: sound that drops out after skipping ahead (encodes with subtitles made by 0.4.10 or earlier, and regrained ones), and holes or tracks cut short that the source has not. `--fix` puts the sound back in step; `run` checks each new encode the same way |
 | `clean` | Remove work no run will use again (`--dry-run` lists it) |
+| `forget` | Drop the ledger's record of a video, so that `run` encodes it again: delete the encode, then `forget` it or its source |
 | `update` | Install a newer release, after the video in progress if a run is going |
 
 Options for the encode go before the command: `autotranscode --crf 28 run video.mkv`.

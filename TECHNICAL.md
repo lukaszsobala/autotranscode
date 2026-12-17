@@ -1422,7 +1422,7 @@ Every child process autotranscode starts gets a locale verified to exist, and
 
 | | |
 |---|---|
-| `Ctrl-C`, `kill <pid>`, a closed SSH session | Stop and checkpoint (exit code 130). Run the same command again to resume. |
+| `Ctrl-C`, `kill <pid>`, a closed SSH session | Stop and checkpoint (exit code 130). Run the same command again to resume. Started with `nohup`, a run carries on after the session closes. |
 | `Ctrl-C` twice | Give up on a tool that is slow to stop. Finished chunks are still kept. |
 | `kill -STOP` / `-CONT` on Av1an's process group | Pause in place without losing anything (`ps -o pgid= -C av1an`). |
 | Power cut | As Ctrl-C, less the chunk in flight. |
@@ -1468,7 +1468,9 @@ What a stop keeps:
   this run would write counts without opening the source (encoded by another
   machine, or in Docker), and outputs the ledger records are left out of the
   queue. A `state.json` that cannot be read is moved to `state.json.unreadable`
-  before the next save, not overwritten.
+  before the next save, not overwritten. A finished file stays finished when its
+  encode is moved or deleted, so that a moved one is not made again; `forget`
+  drops a record, to encode a file again.
 - **One `run` per work directory.** A second `run` would start on the video the
   first is encoding, share its chunks, staged copy and output, and delete the
   staged source under it. So `run` holds an `flock` on `run.lock` and stops at

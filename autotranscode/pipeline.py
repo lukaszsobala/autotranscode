@@ -242,6 +242,10 @@ def stop_signals() -> Iterator[StopRequest]:
     All three now set a flag and raise KeyboardInterrupt, so there is exactly one stop
     path. A second signal restores the default handler first, so an operator who
     really wants out is never trapped by a tool that is slow to wind down.
+
+    A signal the process was started ignoring stays ignored: `nohup` ignores the
+    hangup so that a run outlives its SSH session, and taking the hangup over
+    stopped the run as the session closed all the same.
     """
     state = StopRequest()
 
@@ -250,7 +254,8 @@ def stop_signals() -> Iterator[StopRequest]:
         signal.signal(signum, signal.SIG_DFL)
         raise KeyboardInterrupt
 
-    stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    stops = [sig for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+             if signal.getsignal(sig) != signal.SIG_IGN]
     previous = {sig: signal.signal(sig, handle) for sig in stops}
     try:
         yield state
@@ -635,6 +640,28 @@ def only_run(cfg: Config) -> Iterator[None]:
         handle.write(str(os.getpid()))
         handle.flush()
         yield   # the lock goes when the file closes
+
+
+def run_holder(cfg: Config) -> int | None:
+    """The pid of the `run` or `regrain` holding the work directory (`only_run`), as
+    that process sees pids; 0 when one holds it but its pid cannot be read; None
+    when none does.
+
+    The lock is the kernel's, so it is seen from inside Docker and outside it alike,
+    where a pid is not: a container numbers its processes apart from the host. A
+    look takes the lock shared for a moment, as briefly as `only_run` writes its pid.
+    """
+    try:
+        handle = (cfg.work_dir / RUN_LOCK).open("r", encoding="ascii")
+    except OSError:
+        return None
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            text = handle.read().strip()
+            return int(text) if text.isdigit() else 0
+    return None
 
 
 def _work_path(source: Path, cfg: Config) -> Path:

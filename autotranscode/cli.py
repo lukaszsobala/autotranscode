@@ -182,6 +182,17 @@ def build_parser() -> argparse.ArgumentParser:
                            help="write again in step the files whose sound runs ahead: "
                                 "the same tracks and packets, the date kept")
 
+    forget_cmd = sub.add_parser(
+        "forget",
+        help="drop what the ledger says about sources or their encodes, so that `run` "
+             "takes them up again: to encode a film again, delete its encode and forget it",
+    )
+    forget_cmd.add_argument("inputs", nargs="+", type=Path,
+                            help="sources or encodes, or folders of them; an encode "
+                                 "deleted already is named by where it was")
+    forget_cmd.add_argument("-n", "--dry-run", action="store_true",
+                            help="list what would be forgotten, forget nothing")
+
     sub.add_parser("doctor", help="check that the required tools are present and capable")
 
     update_cmd = sub.add_parser(
@@ -297,6 +308,51 @@ def cmd_clean(args: argparse.Namespace, cfg: config.Config, chain: tools.Toolcha
         print("dry run: nothing removed")
         return 0
     print(f"removed {human_size(clean.remove(entries))}")
+    return 0
+
+
+def _filed_path(key: str) -> Path:
+    """The source a ledger key names (state._key: its resolved path, then "::" and its
+    size when it could be read)."""
+    path, mark, size = key.rpartition("::")
+    return Path(path if mark and size.isdigit() else key)
+
+
+def _matches(path: Path, named: list[Path]) -> bool:
+    return any(path.is_relative_to(item) for item in named)
+
+
+def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
+    """Drop the records of the named sources and encodes from the ledger.
+
+    The ledger knows a film is done whether or not its encode is still where it was
+    written, so that an encode moved away is not made again. A film to be made
+    again -- `check` found damage no remux puts right -- is deleted, then forgotten.
+    """
+    ledger = Ledger(cfg.state_path)
+    named = [item.expanduser().resolve() for item in args.inputs]
+    found = {key: record for key, record in ledger.records.items()
+             if _matches(_filed_path(key), named)
+             or (record.output and _matches(Path(record.output).resolve(), named))}
+    if not found:
+        log.error("the ledger has nothing about %s",
+                  ", ".join(str(item) for item in args.inputs))
+        return 1
+    for record in found.values():
+        print(f"{record.status:<8} {record.source}"
+              + (f"\n         -> {record.output}" if record.output else ""))
+    if args.dry_run:
+        print(f"{len(found)} record(s); nothing forgotten (dry run)")
+        return 0
+    ledger.forget(found)
+    print(f"{len(found)} record(s) forgotten")
+    kept = sorted({record.output for record in found.values()
+                   if record.output and Path(record.output).exists()})
+    if kept:
+        print("`run` still leaves a source alone while its encode is in place; delete "
+              "these first to encode them again:")
+        for output in kept:
+            print(f"  {output}")
     return 0
 
 
@@ -510,6 +566,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "clean":
         return cmd_clean(args, cfg, chain)
+
+    if args.command == "forget":
+        return cmd_forget(args, cfg)
 
     if args.command == "status":
         print(Ledger(cfg.state_path).summary())

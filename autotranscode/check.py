@@ -552,6 +552,6 @@ def main(cfg: Config, chain: Toolchain, inputs: list[Path], *, fix: bool = False
     if counts["to fix"]:
         log.info("run `autotranscode check --fix` to put right the sound of those to fix")
     if damaged:
-        log.info("to make a damaged one again from its source: delete it, then "
-                 "`autotranscode run` the source")
+        log.info("to make a damaged one again from its source: delete it, "
+                 "`autotranscode forget` it, then `autotranscode run` the source")
     return 1 if failures or damaged or counts["to fix"] else 0

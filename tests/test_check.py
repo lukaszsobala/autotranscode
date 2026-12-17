@@ -426,7 +426,8 @@ class TestHolding(unittest.TestCase):
             video, source = Path(tmp) / "F.av1.mkv", Path(tmp) / "F.mkv"
             video.write_bytes(b"x")
             source.write_bytes(b"y")
-            target = regrain.Target(video, Record(str(source), "done", output=str(video)))
+            target = regrain.Target(video, Record(str(source), "done", output=str(video)),
+                                    str(source))
             with util.holding(video), \
                     unittest.mock.patch.object(regrain, "_regrain") as work:
                 outcome = regrain.regrain_one(target, CHAIN, config.Config(),

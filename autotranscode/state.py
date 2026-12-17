@@ -202,6 +202,13 @@ class Ledger:
             if key in self.records:
                 self.records[key] = change(self.records[key])
 
+    def forget(self, keys: Collection[str]) -> None:
+        """Drop the records filed under `keys`, so that `run` takes their sources up
+        again as if new. Their estimates stay: they still say what an encode buys."""
+        with self._changing():
+            for key in keys:
+                self.records.pop(key, None)
+
     def guess(self, source: Path, settings: str | Collection[str]) -> Guess | None:
         """The estimate for `source` made with these settings, if there is one.
         `settings` is a digest, or several that count as the same settings."""
