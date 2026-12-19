@@ -8,6 +8,7 @@ import datetime as dt
 import shlex
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import (
@@ -320,18 +321,28 @@ def _filed_path(key: str) -> Path:
     return Path(path if mark and size.isdigit() else key)
 
 
-def _recorded_output(key: str, record: Record) -> Path | None:
+def _recorded_output(key: str, record: Record, given: Sequence[Path] = ()) -> Path | None:
     """Where `record`'s encode is, whatever folder this runs in; None when that
-    cannot be told. Records made before outputs were kept whole may name it relative
-    to the folder `run` ran in: one written beside its source is found beside the
-    source the key names. Any other (a relative output.directory or -o) is not
-    placed: the record does not say where `run` ran, and a guess from here is a
-    guess."""
+    cannot be told.
+
+    Records made before outputs were kept whole may name it relative to the folder
+    `run` ran in, which they do not record. One written beside its source is placed
+    only through a path `given` on the command line: the encode, or the source as
+    `run` was given it, beside which a file of the source's name is the file the
+    key names. Not beside the file the key names: the key is resolved, and a source
+    named through a link had its encode written beside the link, not its target.
+    Any other relative output (a relative output.directory or -o) is not placed."""
     output = Path(record.output)
     if output.is_absolute():
         return output.resolve()
-    if output.parent == Path(record.source).parent:
-        return _filed_path(key).parent / output.name
+    source = Path(record.source)
+    if output.parent != source.parent:
+        return None
+    filed = _filed_path(key)
+    for item in given:
+        if (item.name in (output.name, source.name)
+                and (item.parent / source.name).resolve() == filed):
+            return item.parent.resolve() / output.name
     return None
 
 
@@ -347,16 +358,21 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
     again -- `check` found damage no remux puts right -- is deleted, then forgotten.
     """
     ledger = Ledger(cfg.state_path)
-    named = [item.expanduser().resolve() for item in args.inputs]
+    given = [item.expanduser().absolute() for item in args.inputs]
+    named = [item.resolve() for item in given]
+    placed = {key: _recorded_output(key, record, given)
+              for key, record in ledger.records.items() if record.output}
     found = {key: record for key, record in ledger.records.items()
              if _matches(_filed_path(key), named)
-             or (record.output and (output := _recorded_output(key, record)) is not None
-                 and _matches(output, named))}
+             or ((output := placed.get(key)) is not None and _matches(output, named))}
+    # Encodes the paths given could not be checked against: recorded relative to
+    # where `run` ran. Said, so that a folder's success is not taken for all of it.
+    unplaced = sum(1 for key, output in placed.items()
+                   if output is None and key not in found)
     if not found:
         log.error("the ledger has nothing about %s",
                   ", ".join(str(item) for item in args.inputs))
-        if any(record.output and _recorded_output(key, record) is None
-               for key, record in ledger.records.items()):
+        if unplaced:
             log.error("some encodes are recorded relative to the folder `run` ran in, "
                       "which the ledger does not say; name their sources instead")
         return 1
@@ -379,23 +395,29 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
         if answer.strip().lower() not in {"y", "yes"}:
             print("nothing forgotten")
             return 1
-    ledger.forget(found)
-    print(f"{len(found)} record(s) forgotten")
-    placed = {key: _recorded_output(key, record)
-              for key, record in found.items() if record.output}
-    kept = sorted({str(output) for output in placed.values()
+    forgotten = ledger.forget(found)
+    print(f"{forgotten} record(s) forgotten")
+    if forgotten < len(found):
+        print(f"{len(found) - forgotten} changed since they were listed, so they stay; "
+              "run `forget` again to see them as they are now")
+    outputs = {key: placed.get(key) for key, record in found.items() if record.output}
+    kept = sorted({str(output) for output in outputs.values()
                    if output is not None and output.exists()})
     if kept:
         print("`run` still leaves a source alone while its encode is in place; delete "
               "these first to encode them again:")
         for output in kept:
             print(f"  {output}")
-    if unplaced := sorted(found[key].output for key, output in placed.items()
-                          if output is None):
+    if unchecked := sorted(found[key].output for key, output in outputs.items()
+                           if output is None):
         print("recorded relative to the folder `run` ran in, so not checked; `run` "
               "leaves a source alone while its encode is in place:")
-        for output in unplaced:
+        for output in unchecked:
             print(f"  {output}")
+    if unplaced and any(item.is_dir() for item in named):
+        print(f"{unplaced} other encode(s) are recorded relative to the folder `run` ran "
+              "in, so a folder could not be checked against them; name their sources "
+              "to forget them")
     return 0
 
 

@@ -6666,12 +6666,87 @@ class TestForget(unittest.TestCase):
         self.assertIn("  out/D.av1.mkv", said)
         self.assertNotIn("delete these first", said)
 
-    def test_estimates_stay(self):
-        source = self.films["A"][0]
-        guess = Guess(str(source), 10, 5, 60.0, 30.0, "settings")
-        self.ledger.record_guess(source, guess)
-        self._forget(str(source))
-        self.assertEqual(Ledger(self.root / "state.json").guess(source, "settings"), guess)
+    def test_its_estimate_goes_with_it(self):
+        # An estimate of too small a saving -- the minimum raised since -- skipped
+        # the film `check` sent here to be made again, after the documented steps.
+        source, output = self.films["A"]
+        sizes = pipeline.size_key(config.Config(), make_chain())
+        self.ledger.record_guess(source, Guess(str(source), 10, 9, 60.0, 30.0, sizes))
+        other = self.films["B"][0]
+        kept = Guess(str(other), 10, 5, 60.0, 30.0, sizes)
+        self.ledger.record_guess(other, kept)
+        output.unlink()
+        self._forget(str(output))
+        ledger = Ledger(self.root / "state.json")
+        self.assertIsNone(ledger.guess(source, sizes))
+        self.assertEqual(ledger.guess(other, sizes), kept)
+        cfg = config.Config()
+        cfg.paths.work_dir = str(self.root / "work")
+        cfg.output.min_saving_percent = 50.0
+        ran: list[Path] = []
+        with unittest.mock.patch.object(pipeline, "process_one",
+                                        lambda path, *_a, **_k: ran.append(path) or
+                                        Record(str(path), "done")):
+            pipeline.process_all([source], make_chain(), cfg, ledger)
+        self.assertEqual(ran, [source])
+
+    def test_a_record_changed_while_asking_is_not_forgotten(self):
+        # Asked about one record, a `run` beside it finishes the source again under
+        # the same key: confirming forgot a record nobody was shown.
+        source_a = self.films["A"][0]
+        newer = Record(source=str(source_a), status="done",
+                       output=str(self.library / "A.new.av1.mkv"))
+
+        def meanwhile(_question: str) -> str:
+            Ledger(self.root / "state.json").record(source_a, newer)
+            return "y"
+
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                unittest.mock.patch("builtins.input", side_effect=meanwhile):
+            code, said = self._forget(str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn("1 record(s) forgotten", said)
+        self.assertIn("1 changed since they were listed, so they stay", said)
+        self.assertEqual(Ledger(self.root / "state.json").get(source_a), newer)
+
+    def test_an_encode_beside_a_linked_source_is_placed_by_the_link(self):
+        # "run film.mkv" with film.mkv a link: the key names the link's target, and
+        # the encode went beside the link.
+        store = self.root / "store"
+        store.mkdir()
+        (store / "original.mkv").write_bytes(b"s" * 10)
+        link = self.library / "film.mkv"
+        link.symlink_to(store / "original.mkv")
+        with contextlib.chdir(self.library):
+            self.ledger.record(Path("film.mkv"), Record(source="film.mkv", status="done",
+                                                        output="film.av1.mkv"))
+        (self.library / "film.av1.mkv").write_bytes(b"o")
+        (store / "film.av1.mkv").write_bytes(b"another film's")
+        with contextlib.chdir(self.root):
+            code, _ = self._forget("--dry-run", str(store / "film.av1.mkv"))
+            self.assertEqual(code, 1, "not the file beside the link's target")
+            code, said = self._forget(str(self.library / "film.av1.mkv"))
+        self.assertEqual(code, 0)
+        beside_link = self.library / "film.av1.mkv"
+        self.assertIn(f"delete these first to encode them again:\n  {beside_link}", said)
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+
+    def test_a_folder_says_what_it_could_not_check(self):
+        # Encodes recorded relative to where `run` ran cannot be found in a folder:
+        # a success for the rest must not read as one for all of it.
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        source = elsewhere / "E.mkv"
+        source.write_bytes(b"s" * 10)
+        self.ledger.record(source, Record(source=str(source), status="done",
+                                          output="encodes/E.av1.mkv"))
+        code, said = self._forget("--yes", str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn("2 record(s) forgotten", said)
+        self.assertIn("1 other encode(s) are recorded relative to the folder `run` ran in",
+                      said)
+        code, said = self._forget(str(source))
+        self.assertNotIn("other encode(s)", said)
 
 
 class TestRegrain(unittest.TestCase):

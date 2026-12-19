@@ -14,7 +14,7 @@ import itertools
 import json
 import os
 import tempfile
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -202,12 +202,23 @@ class Ledger:
             if key in self.records:
                 self.records[key] = change(self.records[key])
 
-    def forget(self, keys: Collection[str]) -> None:
-        """Drop the records filed under `keys`, so that `run` takes their sources up
-        again as if new. Their estimates stay: they still say what an encode buys."""
+    def forget(self, chosen: Mapping[str, Record]) -> int:
+        """Drop the records in `chosen` (key: the record as it was shown), so that
+        `run` takes their sources up again as if new, and their estimates with them:
+        an estimate of too small a saving would skip the source all the same, and a
+        film to be made again is wanted whatever it saves. Returns how many went.
+
+        A record no longer as it was shown stays: another process changed it since,
+        and a `run` may have finished the source again under the same key, which
+        nobody chose to forget."""
+        forgotten = 0
         with self._changing():
-            for key in keys:
-                self.records.pop(key, None)
+            for key, record in chosen.items():
+                if self.records.get(key) == record:
+                    del self.records[key]
+                    self.guesses.pop(key, None)
+                    forgotten += 1
+        return forgotten
 
     def guess(self, source: Path, settings: str | Collection[str]) -> Guess | None:
         """The estimate for `source` made with these settings, if there is one.
