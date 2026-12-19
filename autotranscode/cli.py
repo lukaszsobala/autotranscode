@@ -192,6 +192,8 @@ def build_parser() -> argparse.ArgumentParser:
                                  "deleted already is named by where it was")
     forget_cmd.add_argument("-n", "--dry-run", action="store_true",
                             help="list what would be forgotten, forget nothing")
+    forget_cmd.add_argument("-y", "--yes", action="store_true",
+                            help="forget more than one record without asking")
 
     sub.add_parser("doctor", help="check that the required tools are present and capable")
 
@@ -357,6 +359,19 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
     if args.dry_run:
         print(f"{len(found)} record(s); nothing forgotten (dry run)")
         return 0
+    # One film is what `check` sends here. More is a folder, or a library: every one
+    # of its films encoded again, hours each, for a path one level too high. A record
+    # forgotten is gone; only a copy of the ledger brings it back.
+    if len(found) > 1 and not args.yes:
+        if not sys.stdin.isatty():
+            log.error("%d records match; nothing forgotten. Rerun with --yes to forget "
+                      "them all, or --dry-run to list them", len(found))
+            return 1
+        answer = input(f"Forget these {len(found)} records? `run` then encodes each "
+                       "of them again once its encode is gone. [y/N] ")
+        if answer.strip().lower() not in {"y", "yes"}:
+            print("nothing forgotten")
+            return 1
     ledger.forget(found)
     print(f"{len(found)} record(s) forgotten")
     kept = sorted({str(output) for key, record in found.items() if record.output

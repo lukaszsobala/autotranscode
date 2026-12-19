@@ -6599,8 +6599,30 @@ class TestForget(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("2 record(s); nothing forgotten", said)
         self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
-        self._forget(str(self.library))
+        self._forget("--yes", str(self.library))
         self.assertEqual(self._left(), [])
+
+    def test_more_than_one_record_is_forgotten_only_when_asked_for(self):
+        # A folder one level too high would set a whole library to be encoded again.
+        with self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget(str(self.library))     # no terminal to ask on
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", logged.output[0])
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        for answer, left in (("", ["A.mkv", "B.mkv"]), ("n", ["A.mkv", "B.mkv"]),
+                             ("y", [])):
+            with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                    unittest.mock.patch("builtins.input", return_value=answer) as asked:
+                code, _ = self._forget(str(self.library))
+            asked.assert_called_once()
+            self.assertIn("Forget these 2 records?", asked.call_args.args[0])
+            self.assertEqual((code, self._left()), (0 if left == [] else 1, left), answer)
+
+    def test_one_record_is_forgotten_without_asking(self):
+        with unittest.mock.patch("builtins.input") as asked:
+            code, _ = self._forget(str(self.films["A"][0]))
+        self.assertEqual(code, 0)
+        asked.assert_not_called()
 
     def test_a_path_the_ledger_does_not_know_is_an_error(self):
         with self.assertLogs(util.log, "ERROR"):
