@@ -320,17 +320,19 @@ def _filed_path(key: str) -> Path:
     return Path(path if mark and size.isdigit() else key)
 
 
-def _recorded_output(key: str, record: Record) -> Path:
-    """Where `record`'s encode is, whatever folder this runs in. Records made before
-    outputs were kept whole may name it relative to the folder `run` ran in: one
-    written beside its source is found beside the source the key names. Any other
-    is taken from here, the best there is to go on."""
+def _recorded_output(key: str, record: Record) -> Path | None:
+    """Where `record`'s encode is, whatever folder this runs in; None when that
+    cannot be told. Records made before outputs were kept whole may name it relative
+    to the folder `run` ran in: one written beside its source is found beside the
+    source the key names. Any other (a relative output.directory or -o) is not
+    placed: the record does not say where `run` ran, and a guess from here is a
+    guess."""
     output = Path(record.output)
     if output.is_absolute():
         return output.resolve()
     if output.parent == Path(record.source).parent:
         return _filed_path(key).parent / output.name
-    return output.resolve()
+    return None
 
 
 def _matches(path: Path, named: list[Path]) -> bool:
@@ -348,10 +350,15 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
     named = [item.expanduser().resolve() for item in args.inputs]
     found = {key: record for key, record in ledger.records.items()
              if _matches(_filed_path(key), named)
-             or (record.output and _matches(_recorded_output(key, record), named))}
+             or (record.output and (output := _recorded_output(key, record)) is not None
+                 and _matches(output, named))}
     if not found:
         log.error("the ledger has nothing about %s",
                   ", ".join(str(item) for item in args.inputs))
+        if any(record.output and _recorded_output(key, record) is None
+               for key, record in ledger.records.items()):
+            log.error("some encodes are recorded relative to the folder `run` ran in, "
+                      "which the ledger does not say; name their sources instead")
         return 1
     for record in found.values():
         print(f"{record.status:<8} {record.source}"
@@ -374,12 +381,20 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
             return 1
     ledger.forget(found)
     print(f"{len(found)} record(s) forgotten")
-    kept = sorted({str(output) for key, record in found.items() if record.output
-                   and (output := _recorded_output(key, record)).exists()})
+    placed = {key: _recorded_output(key, record)
+              for key, record in found.items() if record.output}
+    kept = sorted({str(output) for output in placed.values()
+                   if output is not None and output.exists()})
     if kept:
         print("`run` still leaves a source alone while its encode is in place; delete "
               "these first to encode them again:")
         for output in kept:
+            print(f"  {output}")
+    if unplaced := sorted(found[key].output for key, output in placed.items()
+                          if output is None):
+        print("recorded relative to the folder `run` ran in, so not checked; `run` "
+              "leaves a source alone while its encode is in place:")
+        for output in unplaced:
             print(f"  {output}")
     return 0
 

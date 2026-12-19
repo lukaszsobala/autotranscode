@@ -6604,7 +6604,8 @@ class TestForget(unittest.TestCase):
 
     def test_more_than_one_record_is_forgotten_only_when_asked_for(self):
         # A folder one level too high would set a whole library to be encoded again.
-        with self.assertLogs(util.log, "ERROR") as logged:
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=False), \
+                self.assertLogs(util.log, "ERROR") as logged:
             code, _ = self._forget(str(self.library))     # no terminal to ask on
         self.assertEqual(code, 1)
         self.assertIn("--yes", logged.output[0])
@@ -6644,6 +6645,26 @@ class TestForget(unittest.TestCase):
         self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
         self.assertIn(f"delete these first to encode them again:\n  {self.library / 'C.av1.mkv'}",
                       said)
+
+    def test_an_encode_recorded_relative_elsewhere_is_not_guessed_at(self):
+        # A relative -o, before outputs were kept whole: where `run` ran is not
+        # recorded, so the folder `forget` runs in says nothing about it.
+        source = self.library / "D.mkv"
+        source.write_bytes(b"s" * 10)
+        self.ledger.record(source, Record(source=str(source), status="done",
+                                          output="out/D.av1.mkv"))
+        (self.root / "out").mkdir()
+        (self.root / "out" / "D.av1.mkv").write_bytes(b"o")
+        with contextlib.chdir(self.root), self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget(str(self.root / "out" / "D.av1.mkv"))
+        self.assertEqual(code, 1)
+        self.assertIn("name their sources instead", logged.output[-1])
+        with contextlib.chdir(self.root):
+            code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn("so not checked", said)
+        self.assertIn("  out/D.av1.mkv", said)
+        self.assertNotIn("delete these first", said)
 
     def test_estimates_stay(self):
         source = self.films["A"][0]
