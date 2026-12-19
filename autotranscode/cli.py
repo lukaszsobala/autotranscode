@@ -29,7 +29,7 @@ from . import (
     versions,
     watch,
 )
-from .state import Guess, Ledger
+from .state import Guess, Ledger, Record
 from .util import (
     CommandError,
     child_locale,
@@ -318,6 +318,19 @@ def _filed_path(key: str) -> Path:
     return Path(path if mark and size.isdigit() else key)
 
 
+def _recorded_output(key: str, record: Record) -> Path:
+    """Where `record`'s encode is, whatever folder this runs in. Records made before
+    outputs were kept whole may name it relative to the folder `run` ran in: one
+    written beside its source is found beside the source the key names. Any other
+    is taken from here, the best there is to go on."""
+    output = Path(record.output)
+    if output.is_absolute():
+        return output.resolve()
+    if output.parent == Path(record.source).parent:
+        return _filed_path(key).parent / output.name
+    return output.resolve()
+
+
 def _matches(path: Path, named: list[Path]) -> bool:
     return any(path.is_relative_to(item) for item in named)
 
@@ -333,7 +346,7 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
     named = [item.expanduser().resolve() for item in args.inputs]
     found = {key: record for key, record in ledger.records.items()
              if _matches(_filed_path(key), named)
-             or (record.output and _matches(Path(record.output).resolve(), named))}
+             or (record.output and _matches(_recorded_output(key, record), named))}
     if not found:
         log.error("the ledger has nothing about %s",
                   ", ".join(str(item) for item in args.inputs))
@@ -346,8 +359,8 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
         return 0
     ledger.forget(found)
     print(f"{len(found)} record(s) forgotten")
-    kept = sorted({record.output for record in found.values()
-                   if record.output and Path(record.output).exists()})
+    kept = sorted({str(output) for key, record in found.items() if record.output
+                   and (output := _recorded_output(key, record)).exists()})
     if kept:
         print("`run` still leaves a source alone while its encode is in place; delete "
               "these first to encode them again:")

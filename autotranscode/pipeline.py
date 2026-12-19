@@ -615,6 +615,12 @@ class AlreadyRunning(Exception):
     """Another `run` holds the work directory."""
 
 
+# How long `only_run` waits out a look at the lock (run_holder) before it takes the
+# lock for a run: a look holds it for as long as opening and reading a file takes.
+LOOK_TRIES = 10
+LOOK_WAIT = 0.05
+
+
 @contextlib.contextmanager
 def only_run(cfg: Config) -> Iterator[None]:
     """Hold the work directory for this run, or raise AlreadyRunning.
@@ -629,13 +635,21 @@ def only_run(cfg: Config) -> Iterator[None]:
     """
     cfg.work_dir.mkdir(parents=True, exist_ok=True)
     with (cfg.work_dir / RUN_LOCK).open("a+", encoding="ascii") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            handle.seek(0)
-            holder = handle.read().strip() or "unknown"
-            raise AlreadyRunning(
-                f"another run is working in {cfg.work_dir} (pid {holder})") from None
+        for tries_left in range(LOOK_TRIES, -1, -1):
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                # A `clean` or an `update` looking to see who runs holds it shared
+                # for a moment; a run holds it for good. Refused at once, a run
+                # started beside a `clean` did not start.
+                if tries_left:
+                    time.sleep(LOOK_WAIT)
+                    continue
+                handle.seek(0)
+                holder = handle.read().strip() or "unknown"
+                raise AlreadyRunning(
+                    f"another run is working in {cfg.work_dir} (pid {holder})") from None
         handle.truncate(0)
         handle.write(str(os.getpid()))
         handle.flush()
@@ -1145,7 +1159,9 @@ def _transcode(
     return Record(
         source=str(source),
         status="done",
-        output=str(final),
+        # Whole, not as the source was named: "run film.mkv" in its folder left
+        # "film.av1.mkv", which another folder's `forget` or `check` read as its own.
+        output=str(final.absolute()),
         source_bytes=info.size_bytes,
         output_bytes=output_bytes,
         grain_psnr=report.mean_psnr if report else None,

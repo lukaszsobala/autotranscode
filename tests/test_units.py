@@ -9,6 +9,7 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import dataclasses
+import fcntl
 import hashlib
 import io
 import itertools
@@ -887,6 +888,22 @@ class TestStaging(unittest.TestCase):
         self.assertFalse(staged_out.exists(), "nothing should be left in staging")
         self.assertEqual(record.output, str(destination))
 
+    def test_the_record_names_the_output_whole_however_the_source_was_named(self):
+        # "run film.mkv" in its folder: the output was recorded as "film.av1.mkv",
+        # which `forget` and `check` then read against whatever folder they ran in.
+        self.cfg.grain.mode = "never"
+        self.cfg.output.min_saving_percent = 10.0
+        staged_out = pipeline.staged_output_path(self.source, self.cfg)
+        staged_out.parent.mkdir(parents=True, exist_ok=True)
+        info = self._info()
+        work = self._stub_externals(b"o" * 8)
+        with contextlib.chdir(self.root / "library"):
+            record = pipeline._transcode(
+                self.source, info, info, Path("out.mkv"), staged_out, work,
+                make_chain(), self.cfg, 0.0, dry_run=False,
+            )
+        self.assertEqual(record.output, str(self.root / "library" / "out.mkv"))
+
     def test_disabled_by_default(self):
         self.assertFalse(config.Config().staging.enabled)
 
@@ -941,6 +958,16 @@ class TestOneRunPerWorkDir(unittest.TestCase):
         holder.wait()
         with pipeline.only_run(self.cfg):
             pass
+
+    def test_a_look_at_the_lock_does_not_turn_a_run_away(self):
+        # `clean` and `update` take the lock shared for a moment to see who runs. A
+        # run starting in that moment was refused as if another were running.
+        self.cfg.work_dir.mkdir(parents=True, exist_ok=True)
+        look = (self.cfg.work_dir / pipeline.RUN_LOCK).open("a")
+        fcntl.flock(look, fcntl.LOCK_SH)
+        threading.Timer(2 * pipeline.LOOK_WAIT, look.close).start()
+        with pipeline.only_run(self.cfg):
+            self.assertEqual(pipeline.run_holder(self.cfg), os.getpid())
 
     def _run_cli(self, *flags: str, during: Any = None) -> tuple[int, unittest.mock.Mock]:
         settings = self.root / "config.toml"
@@ -6580,6 +6607,21 @@ class TestForget(unittest.TestCase):
             code, _ = self._forget(str(self.root / "elsewhere.mkv"))
         self.assertEqual(code, 1)
         self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+
+    def test_an_encode_recorded_relative_to_where_run_ran_is_found_from_anywhere(self):
+        # Records from before outputs were kept whole: "run C.mkv" in the library.
+        source = self.library / "C.mkv"
+        source.write_bytes(b"s" * 10)
+        with contextlib.chdir(self.library):
+            self.ledger.record(Path("C.mkv"), Record(source="C.mkv", status="done",
+                                                     output="C.av1.mkv"))
+        (self.library / "C.av1.mkv").write_bytes(b"o")
+        with contextlib.chdir(self.root):
+            code, said = self._forget(str(self.library / "C.av1.mkv"))
+        self.assertEqual(code, 0)
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        self.assertIn(f"delete these first to encode them again:\n  {self.library / 'C.av1.mkv'}",
+                      said)
 
     def test_estimates_stay(self):
         source = self.films["A"][0]
