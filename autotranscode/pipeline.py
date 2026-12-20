@@ -1130,7 +1130,15 @@ def _transcode(
         # does not exist or is the complete file, never anything in between.
         flush(muxed)
         os.replace(muxed, final)
-    flush(final.parent)
+    # The encode has its name now, so it is done whatever this says: failed, the run
+    # would record a failure for a finished film and leave its work behind. Only
+    # the source waits for a folder known to be on the disk, since a power cut
+    # could still take the new name with it.
+    try:
+        flush(final.parent)
+        unsynced = None
+    except OSError as exc:
+        unsynced = f"its folder could not be written to the disk ({exc})"
 
     if final != intended:
         _cleanup(work, cfg, table)
@@ -1146,10 +1154,10 @@ def _transcode(
         watch.describe_saving(100.0 * (1 - output_bytes / info.size_bytes)),
     )
 
-    if cfg.output.replace_source and not whole:
+    if cfg.output.replace_source and (unsynced or not whole):
         log.warning("  source kept, though output.replace_source is on: %s",
-                    damaged or "the output could not be confirmed to be as long as the "
-                               "source")
+                    damaged or unsynced or "the output could not be confirmed to be as "
+                                           "long as the source")
     elif cfg.output.replace_source:
         source.unlink()
         log.info("  source deleted (output.replace_source is on)")

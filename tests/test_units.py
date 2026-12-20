@@ -5025,6 +5025,23 @@ class TestStopAfterTheEncode(unittest.TestCase):
             self._replacing(self.info.duration)
         self.assertEqual(steps, ["F.av1.mkv.part", self.root.name])
 
+    def test_a_folder_the_disk_will_not_sync_keeps_the_source_of_a_finished_encode(self):
+        # The encode has its name by then: a failure recorded for it would leave it
+        # as "failed" for good, since the next run skips a file with an output.
+        real = util.flush
+
+        def flush(path: Path) -> None:
+            if path.is_dir():
+                raise OSError(errno.EIO, "Input/output error")
+            real(path)
+
+        with unittest.mock.patch.object(pipeline, "flush", flush), \
+                self.assertLogs(util.log, "WARNING") as logged:
+            self._replacing(self.info.duration)
+        self.assertTrue(self.source.exists())
+        self.assertIn("its folder could not be written to the disk", "\n".join(logged.output))
+        self.assertFalse(self.work.exists(), "its work cleaned up as for any finished film")
+
     def test_a_stop_while_the_source_s_times_are_put_back_keeps_it_too(self):
         self.timing.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
@@ -6704,6 +6721,20 @@ class TestForget(unittest.TestCase):
             self._forget(str(self.library))
         self.assertFalse((self.root / "state.json.forgotten").exists())
 
+    def test_the_copy_is_as_private_as_the_ledger(self):
+        # The same paths and reasons: readable by others under the usual umask of
+        # 022, it showed them what the ledger (0600) does not.
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        forgotten = self.root / "state.json.forgotten"
+        self._forget(str(self.films["A"][0]))
+        self.assertEqual(stat.S_IMODE(forgotten.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.root / "state.json").stat().st_mode), 0o600)
+        forgotten.chmod(0o644)   # one written before it was made private
+        self._forget(str(self.films["B"][0]))
+        self.assertEqual(stat.S_IMODE(forgotten.stat().st_mode), 0o600)
+        self.assertEqual(len(forgotten.read_text(encoding="utf-8").splitlines()), 2)
+
     def test_its_estimate_goes_with_it(self):
         # An estimate of too small a saving -- the minimum raised since -- skipped
         # the film `check` sent here to be made again, after the documented steps.
@@ -7331,6 +7362,10 @@ class TestStagedRegrain(unittest.TestCase):
         old = Record(source=str(self.source), status="done", output=str(self.output),
                      source_bytes=10, output_bytes=1)
         self.assertEqual(change(old), replace(old, output_bytes=len(b"the new film")))
+        # Forgotten meanwhile, and the source encoded again to another file under
+        # the same key: that encode's size stays its own.
+        newer = replace(old, output=str(self.output.with_name("Film (2).av1.mkv")))
+        self.assertEqual(change(newer), newer)
 
     def test_the_film_is_read_once_and_the_new_one_written_back(self):
         commands = self._regrain()

@@ -542,7 +542,13 @@ def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
     finally:
         running.unlink(missing_ok=True)
     size = output.stat().st_size
-    ledger.change(target.key, lambda kept: replace(kept, output_bytes=size))
+
+    # As in check.settle: forgotten since and encoded again, the key is another's.
+    def resize(kept: Record) -> Record:
+        ours = kept.output and Path(kept.output).resolve() == output.resolve()
+        return replace(kept, output_bytes=size) if ours else kept
+
+    ledger.change(target.key, resize)
     pipeline._cleanup(work, cfg, table)
     return "regrained" if table is not None else "no grain to put back; grain removed"
 

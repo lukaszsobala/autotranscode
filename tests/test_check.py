@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 import unittest.mock
+from dataclasses import replace
 from pathlib import Path
 
 from autotranscode import check, config, regrain, util
@@ -288,6 +289,20 @@ class TestCheckOne(unittest.TestCase):
         self.assertEqual(self._sizes(), [3])
         self._check([self.good])
         self.assertEqual(self._sizes(), [len(b"made elsewhere")])
+
+    def test_a_record_another_encode_took_over_meanwhile_keeps_its_size(self):
+        # Forgotten while the fix ran, and its source encoded again to another file
+        # under the same key: the new record is that encode's, not this video's.
+        key = next(iter(self.ledger.records))
+        newer = self.root / "elsewhere" / "Video.av1.mkv"
+
+        def encoded_again():   # by another process: this one's copy is as it was
+            Ledger(self.cfg.state_path).change(
+                key, lambda kept: replace(kept, output=str(newer), output_bytes=7))
+        verdict, _, _ = self._check([self.bad], meanwhile=encoded_again)
+        self.assertEqual(verdict.outcome, "fixed")
+        record = Ledger(self.cfg.state_path).records[key]
+        self.assertEqual((record.output, record.output_bytes), (str(newer), 7))
 
     def test_a_ledger_that_cannot_be_written_is_told_apart(self):
         with unittest.mock.patch.object(Ledger, "change", side_effect=OSError("disk full")), \

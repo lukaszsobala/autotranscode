@@ -1473,11 +1473,16 @@ What a stop keeps:
   drops a record, to encode a file again. Each record it drops, with its
   estimate, is first added to `state.json.forgotten` beside the ledger, one JSON
   object a line, never rewritten (a line that does not read as JSON is a write
-  cut short, and holds nothing forgotten). To put one back, with nothing else
-  writing the ledger (no `run`, `estimate`, `regrain`, `check --fix` or `forget`
-  going, since an edit by hand takes no lock and would undo theirs): copy its
-  `"record"` into `state.json`'s `"records"` under its `"key"`, and its
-  `"estimate"`, if any, into `"estimates"` under the same key.
+  cut short, and holds nothing forgotten). Like `state.json`, it is readable by
+  its owner only. To put one back, with nothing else writing the ledger (no
+  `run`, `estimate`, `regrain`, `check --fix` or `forget` going, since an edit by
+  hand takes no lock and would undo theirs): copy its `"record"` into
+  `state.json`'s `"records"` under its `"key"`, but only when no record is
+  there under that key. One there is either the same record, from a `forget`
+  that stopped before it dropped anything, or a newer one: a `run` that has
+  encoded the source again since, which the copy would undo. Copy its
+  `"estimate"`, if any, into `"estimates"` under the same key, unless one is
+  there already; that one is newer.
 - **One `run` per work directory.** A second `run` would start on the video the
   first is encoding, share its chunks, staged copy and output, and delete the
   staged source under it. So `run` holds an `flock` on `run.lock` and stops at

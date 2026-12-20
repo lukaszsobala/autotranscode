@@ -384,10 +384,17 @@ def settle(path: Path, ledger: Ledger, state: str) -> None:
     video written again elsewhere, or after a fix whose ledger change failed.
     `state` says how the file is, for the error."""
     size = path.stat().st_size
+
+    # Still this video's record when the change comes: forgotten since and its source
+    # encoded again elsewhere, the key holds the new encode's, not this one's.
+    def resize(kept: Record) -> Record:
+        ours = kept.output and Path(kept.output).resolve() == path.resolve()
+        return replace(kept, output_bytes=size) if ours else kept
+
     try:
         for key, record in _records(path, ledger):
             if record.output_bytes != size:
-                ledger.change(key, lambda kept: replace(kept, output_bytes=size))
+                ledger.change(key, resize)
     except OSError as exc:
         raise LedgerNotUpdated(f"{state}, but its size could not be written to the "
                                f"ledger: {exc}") from exc

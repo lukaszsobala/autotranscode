@@ -14,6 +14,7 @@ import fcntl
 import itertools
 import json
 import os
+import stat
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, fields
@@ -240,7 +241,13 @@ class Ledger:
                 "forgotten_at": when, "key": key, "record": asdict(self.records[key]),
                 "estimate": asdict(guess) if guess else None,
             }, sort_keys=True))
-        with self.forgotten_path.open("a+b") as handle:
+        # As private as the ledger, whose saves (NamedTemporaryFile) leave it 0600: it
+        # holds the same paths and reasons.
+        fd = os.open(self.forgotten_path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        with open(fd, "a+b") as handle:
+            if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
+                with contextlib.suppress(OSError):   # another's file: theirs to change
+                    os.fchmod(fd, 0o600)
             # A write cut short before (a full disk) leaves half a line; started on
             # a line of its own, each entry here still reads whole.
             handle.seek(0, os.SEEK_END)
