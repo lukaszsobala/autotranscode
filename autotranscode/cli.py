@@ -397,6 +397,9 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
             return 1
     forgotten = ledger.forget(found)
     print(f"{forgotten} record(s) forgotten")
+    if forgotten:
+        print(f"a copy of each is kept in {ledger.forgotten_path}; TECHNICAL.md says how "
+              "to put one back")
     if forgotten < len(found):
         print(f"{len(found) - forgotten} changed since they were listed, so they stay; "
               "run `forget` again to see them as they are now")

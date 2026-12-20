@@ -1470,7 +1470,11 @@ What a stop keeps:
   queue. A `state.json` that cannot be read is moved to `state.json.unreadable`
   before the next save, not overwritten. A finished file stays finished when its
   encode is moved or deleted, so that a moved one is not made again; `forget`
-  drops a record, to encode a file again.
+  drops a record, to encode a file again. Each record it drops, with its
+  estimate, is first added to `state.json.forgotten` beside the ledger, one JSON
+  object a line, never rewritten. To put one back, with no `run` going: copy its
+  `"record"` into `state.json`'s `"records"` under its `"key"`, and its
+  `"estimate"`, if any, into `"estimates"` under the same key.
 - **One `run` per work directory.** A second `run` would start on the video the
   first is encoding, share its chunks, staged copy and output, and delete the
   staged source under it. So `run` holds an `flock` on `run.lock` and stops at

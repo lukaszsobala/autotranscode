@@ -53,6 +53,7 @@ from autotranscode import (
     sample,
     scenegrain,
     scenes,
+    state,
     tools,
     update,
     util,
@@ -6665,6 +6666,41 @@ class TestForget(unittest.TestCase):
         self.assertIn("so not checked", said)
         self.assertIn("  out/D.av1.mkv", said)
         self.assertNotIn("delete these first", said)
+
+    def test_what_is_forgotten_is_kept_aside_and_can_be_put_back(self):
+        # A confirmed forget of a folder one level too high cost a library's records
+        # for good: each now goes to state.json.forgotten first, with its estimate.
+        source = self.films["A"][0]
+        guess = Guess(str(source), 10, 5, 60.0, 30.0, "settings")
+        self.ledger.record_guess(source, guess)
+        record, key = self.ledger.get(source), state._key(source)
+        aside = self.root / "state.json.forgotten"
+        code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn(f"a copy of each is kept in {aside}", said)
+        kept = [json.loads(line) for line in aside.read_text().splitlines()]
+        self.assertEqual([(entry["key"], entry["record"], entry["estimate"]) for entry in kept],
+                         [(key, dataclasses.asdict(present(record)), dataclasses.asdict(guess))])
+        self._forget("--yes", str(self.library))      # added to, never rewritten
+        lines = aside.read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIsNone(json.loads(lines[1])["estimate"])
+        # Put back by hand, as TECHNICAL.md says: the film is done again.
+        ledger_file = self.root / "state.json"
+        raw = json.loads(ledger_file.read_text())
+        raw["records"][kept[0]["key"]] = kept[0]["record"]
+        raw["estimates"][kept[0]["key"]] = kept[0]["estimate"]
+        ledger_file.write_text(json.dumps(raw))
+        restored = Ledger(ledger_file)
+        self.assertEqual(restored.already_done(source), record)
+        self.assertEqual(restored.guess(source, "settings"), guess)
+
+    def test_nothing_is_kept_aside_when_nothing_is_forgotten(self):
+        self._forget("--dry-run", str(self.library))
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                unittest.mock.patch("builtins.input", return_value="n"):
+            self._forget(str(self.library))
+        self.assertFalse((self.root / "state.json.forgotten").exists())
 
     def test_its_estimate_goes_with_it(self):
         # An estimate of too small a saving -- the minimum raised since -- skipped

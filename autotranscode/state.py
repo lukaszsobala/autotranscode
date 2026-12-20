@@ -9,6 +9,7 @@ change is made under a lock against what is on disk at that moment.
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import fcntl
 import itertools
 import json
@@ -210,15 +211,39 @@ class Ledger:
 
         A record no longer as it was shown stays: another process changed it since,
         and a `run` may have finished the source again under the same key, which
-        nobody chose to forget."""
-        forgotten = 0
+        nobody chose to forget.
+
+        Each record goes to `forgotten_path` first, with its estimate: a forget of
+        a folder one level too high would otherwise cost a library's records for
+        good. Not written there, it is not forgotten."""
         with self._changing():
-            for key, record in chosen.items():
-                if self.records.get(key) == record:
-                    del self.records[key]
-                    self.guesses.pop(key, None)
-                    forgotten += 1
-        return forgotten
+            dropped = [key for key, record in chosen.items()
+                       if self.records.get(key) == record]
+            if dropped:
+                self._keep_aside(dropped)
+            for key in dropped:
+                del self.records[key]
+                self.guesses.pop(key, None)
+        return len(dropped)
+
+    @property
+    def forgotten_path(self) -> Path:
+        """Where `forget` keeps what it drops: one JSON object a line, only added to."""
+        return self.path.with_name(self.path.name + ".forgotten")
+
+    def _keep_aside(self, keys: list[str]) -> None:
+        when = dt.datetime.now().isoformat(timespec="seconds")
+        lines = []
+        for key in keys:
+            guess = self.guesses.get(key)
+            lines.append(json.dumps({
+                "forgotten_at": when, "key": key, "record": asdict(self.records[key]),
+                "estimate": asdict(guess) if guess else None,
+            }, sort_keys=True))
+        with self.forgotten_path.open("a", encoding="utf-8") as handle:
+            handle.write("".join(f"{line}\n" for line in lines))
+            handle.flush()
+            os.fsync(handle.fileno())
 
     def guess(self, source: Path, settings: str | Collection[str]) -> Guess | None:
         """The estimate for `source` made with these settings, if there is one.
