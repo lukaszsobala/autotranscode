@@ -412,6 +412,22 @@ picture. The aim is to put back exactly that in every plane, so the targets are:
 - **σ by brightness, dark to bright**: the source's own shape. Film grain is
   strongest in the midtones and weaker in shadows and highlights.
 
+### How the grain is made
+
+In brief, before the detail below:
+
+![How the grain is made: split the video into scenes; for each scene encode, estimate, measure, draw and correct; then write the grain, for the player to draw](docs/grain-pipeline.svg)
+
+| Step | Why it is there |
+|---|---|
+| **1. Split** | Grain changes from shot to shot: another light, another camera. Each scene gets grain of its own, and a cut never mixes two. It also lets scenes be encoded and estimated in parallel. |
+| **2. Encode** | Grain is random, so it hardly compresses: keeping it would take most of the file. Grainy videos are also smoothed a little first, which saves more. |
+| **3. Estimate** | Film grain is stronger at some brightnesses than at others, so it is estimated all the way through each scene, not once from a sample. The scene's frames then share one curve of strength by brightness: the estimate can swing from moment to moment where the source is starved of bits, and the grain would flicker. |
+| **4. Measure** | The estimate sees only the source. Comparing the source with the encode, in flat areas where grain is not mistaken for detail, shows how much is really missing and how soft it was. An encode that lost no grain gets none. |
+| **5. Draw** | Players build a frame's grain from one small pattern, and a poor pattern shows as swirls or a grid. autotranscode uses the kind of AV1 grain that repeats least, and gives every frame a new pattern from the best 256 of the 65,536 that AV1 has. |
+| **6. Correct** | Even a good estimate is off, and differently in every scene. The drawn grain is measured the same way as the lost grain, and its strength is corrected: at each brightness for the picture's light and dark, and as a whole for its colour. |
+| **7. Write** | The grain is a few numbers in each frame's header, so it adds very little to the file. The picture is not touched, so `regrain` can give a finished video better grain later, in a fraction of the encode's time. |
+
 ### The whole-video estimate
 
 With the default `grain.estimator = "svtfg"`, grain is made after the encode, on
@@ -1183,6 +1199,19 @@ check that the width is a multiple of 8.
 
 ## Toolchain choices
 
+### The tools
+
+autotranscode decides what to encode and how, and drives these:
+
+| Tool | What it does here |
+|---|---|
+| [SVT-AV1](https://github.com/AOMediaCodec/SVT-AV1) | Encodes |
+| [Av1an](https://github.com/rust-av/Av1an) | Finds the scenes and encodes them in parallel |
+| [SvtFgEssential](https://github.com/nekotrix/SVT-AV1-Essential) | Estimates the source's grain, frame by frame |
+| [grav1synth](https://github.com/rust-av/grav1synth) | Writes the grain into the finished AV1 stream |
+| [av-scenechange](https://github.com/rust-av/av-scenechange) | Finds the scenes for `regrain` |
+| [jellyfin-ffmpeg](https://github.com/jellyfin/jellyfin-ffmpeg) | Reads, decodes and muxes |
+
 ### Installing the tools
 
 `scripts/bootstrap.sh` installs everything, or only the stages named
@@ -1469,26 +1498,24 @@ What a stop keeps:
   machine, or in Docker), and outputs the ledger records are left out of the
   queue. A `state.json` that cannot be read is moved to `state.json.unreadable`
   before the next save, not overwritten. A finished file stays finished when its
-  encode is moved or deleted, so that a moved one is not made again; `forget`
-  drops a record, to encode a file again, once its encode is gone. While the
-  encode is in place its record stays: the record is what keeps `run` from
-  taking the encode for a new film (with AV1 sources and `replace_source` on,
-  encoding it again and deleting it). Each record it drops, with its
-  estimate, is first added to `state.json.forgotten` beside the ledger, one JSON
-  object a line, never rewritten (a line that does not read as JSON is a write
-  cut short, and holds nothing forgotten). Like `state.json`, it is readable by
-  its owner only; a `forget` that cannot make it so forgets nothing. To put one
-  back, with nothing else writing the ledger (no `run`, `estimate`, `regrain`,
-  `check --fix` or `forget` going, since an edit by hand takes no lock and
-  would undo theirs): copy its `"record"` into
-  `state.json`'s `"records"` under its `"key"`, but only when no record is
-  there under that key. One there is either the same record, from a `forget`
-  that stopped before it dropped anything, or a newer one: a `run` that has
-  encoded the source again since, which the copy would undo. Copy its
-  `"estimate"`, if any, into `"estimates"` under the same key, unless one is
-  there already; that one is newer. Of several lines with one key, put back the
-  last: an earlier one is a record forgotten since in a later line, or one a
-  `forget` stopped before dropping.
+  encode is moved or deleted, so that a moved one is not made again.
+- **Forgetting.** `forget` drops a record so that `run` encodes the source again,
+  once its encode is gone. While the encode is in place its record stays: it is
+  what keeps `run` from taking the encode for a new film (with AV1 sources and
+  `replace_source` on, encoding it again and deleting it). Each record dropped,
+  with its estimate, is first appended to `state.json.forgotten`, one JSON object
+  a line; a line that is not JSON is a write cut short. Like `state.json`, the
+  file is readable by its owner only, and a `forget` that cannot make it so
+  forgets nothing. To put a record back:
+  1. Stop everything that writes the ledger: `run`, `estimate`, `regrain`,
+     `check --fix` and `forget`. An edit by hand takes no lock, and theirs would
+     undo it.
+  2. Take the last line with the record's `"key"`. An earlier one holds an older
+     record, or is from a `forget` that stopped before dropping it.
+  3. Copy its `"record"` into `state.json`'s `"records"`, and its `"estimate"`,
+     if any, into `"estimates"`, each under that key and only if nothing is
+     there now. What is there is the same record, from a `forget` that stopped
+     early, or a newer one, which the copy would undo.
 - **One `run` per work directory.** A second `run` would start on the video the
   first is encoding, share its chunks, staged copy and output, and delete the
   staged source under it. So `run` holds an `flock` on `run.lock` and stops at
@@ -1588,6 +1615,18 @@ ordinary process, not a VM, and encodes at native speed.
 On an RK3588, `compose.rk3588.yaml` passes the video engine through and mounts
 the device tree, which Docker otherwise hides, so that
 `machine.profile = "auto"` finds `rk3588`.
+
+### Building the image yourself
+
+Remove the `#` from the `COMPOSE_FILE` line in `.env` that ends in
+`compose.build.yaml` for your machine, and run `docker compose build` in place of
+`docker compose pull`, again after each `git pull`. It can take tens of minutes.
+The image is then `autotranscode:local`, which Compose never replaces with Docker
+Hub's.
+
+An `.env` copied before 0.4.7 has no such line, and `git pull` does not change it:
+copy the line from `.env.example` into your `.env` and leave the rest as it is.
+Without it, `docker compose build` builds nothing.
 
 ### The images on Docker Hub
 

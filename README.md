@@ -11,13 +11,6 @@ recordings. One without grain is encoded the same way and gets none.
 - **It takes time.** The encode runs on the CPU at a slow preset. How long depends on
   the CPU and on the video's length and resolution.
 
-> **Encoded with 0.4.10 or earlier?** Encodes with subtitles, and those `regrain`
-> rewrote, can go silent for a while after you skip ahead: the sound was stored
-> ahead of the picture. Run `autotranscode check --fix` once on the folders that
-> hold your encodes to rewrite them in step. (With no folders it looks for each
-> encode where it was written, and misses any you have moved since.) It does not
-> encode them again, and each file keeps its name and date.
-
 ## Install
 
 On Debian or Ubuntu (x86-64 or arm64), or macOS with [Homebrew](https://brew.sh):
@@ -52,14 +45,18 @@ was.
 | `sample` | Encode a few random minutes of a few files, to judge the settings before a long run |
 | `verify SOURCE ENCODED` | Score an encode against its source, with snapshots of the worst frames |
 | `regrain` | Give finished encodes the current grain without encoding them again |
-| `check` | Read finished encodes through for damage: sound that drops out after skipping ahead (encodes with subtitles made by 0.4.10 or earlier, and regrained ones), and holes or tracks cut short that the source has not. `--fix` puts the sound back in step; `run` checks each new encode the same way |
+| `check` | Read finished encodes through for damage the source does not have; `--fix` puts sound that runs ahead of the picture back in step. `run` checks each new encode the same way |
 | `clean` | Remove work no run will use again (`--dry-run` lists it) |
-| `forget` | Drop the ledger's record of a video, so that `run` encodes it again: delete the encode, then `forget` it or its source. A record whose encode is still in place stays. It asks before forgetting more than one (`--yes` does not ask) |
+| `forget` | Make `run` encode a video again: delete its encode, then `forget` the encode or its source |
 | `update` | Install a newer release, after the video in progress if a run is going |
 
 Options for the encode go before the command: `autotranscode --crf 28 run video.mkv`.
 `autotranscode --help` lists them, and `autotranscode COMMAND --help` lists a command's
 own options.
+
+**Encodes made by 0.4.10 or earlier** with subtitles, and those `regrain` rewrote, can
+go silent for a while after you skip ahead. Run `autotranscode check --fix` once on
+the folders that hold them: it rewrites them in step, without encoding them again.
 
 ## What to expect
 
@@ -172,15 +169,8 @@ names a release, change it or empty it first: Compose keeps to it. A container t
 is running keeps the old image: `docker stop transcode`, then start it as above, and
 it resumes with the new one.
 
-To build the image yourself, remove the `#` from the `COMPOSE_FILE` line in `.env` that
-ends in `compose.build.yaml` for your machine, and run `docker compose build` in place
-of `docker compose pull`, again after each `git pull`. It can take tens of minutes.
-The image is then `autotranscode:local`, which Compose never replaces with Docker
-Hub's.
-
-An `.env` copied before 0.4.7 has no such line, and `git pull` does not change it:
-copy the line from `.env.example` into your `.env` and leave the rest as it is.
-Without it, `docker compose build` builds nothing.
+To build the image yourself instead, see
+[Building the image](TECHNICAL.md#building-the-image-yourself).
 
 ## Hardware decoding
 
@@ -216,46 +206,31 @@ as a player shows it.
 [More examples](docs/grain-examples.md) show Apollo 11, John F. Kennedy at Rice
 University and Charade, with measurements and the grain on its own.
 
-### How the grain is made
+[How the grain is made](TECHNICAL.md#how-the-grain-is-made) goes through the steps,
+with the measurements behind each.
 
-![How the grain is made: split the video into scenes; for each scene encode, estimate, measure, draw and correct; then write the grain, for the player to draw](docs/grain-pipeline.svg)
+### Where the grain falls short
 
-| Step | Why it is there |
-|---|---|
-| **1. Split** | Grain changes from shot to shot: another light, another camera. Each scene gets grain of its own, and a cut never mixes two. It also lets scenes be encoded and estimated in parallel. |
-| **2. Encode** | Grain is random, so it hardly compresses: keeping it would take most of the file. Grainy videos are also smoothed a little first, which saves more. |
-| **3. Estimate** | Film grain is stronger at some brightnesses than at others, so it is estimated all the way through each scene, not once from a sample. The scene's frames then share one curve of strength by brightness: the estimate can swing from moment to moment where the source is starved of bits, and the grain would flicker. |
-| **4. Measure** | The estimate sees only the source. Comparing the source with the encode, in flat areas where grain is not mistaken for detail, shows how much is really missing and how soft it was. An encode that lost no grain gets none. |
-| **5. Draw** | Players build a frame's grain from one small pattern, and a poor pattern shows as swirls or a grid. autotranscode uses the kind of AV1 grain that repeats least, and gives every frame a new pattern from the best 256 of the 65,536 that AV1 has. |
-| **6. Correct** | Even a good estimate is off, and differently in every scene. The drawn grain is measured the same way as the lost grain, and its strength is corrected: at each brightness for the picture's light and dark, and as a whole for its colour. |
-| **7. Write** | The grain is a few numbers in each frame's header, so it adds very little to the file. The picture is not touched, so `regrain` can give a finished video better grain later, in a fraction of the encode's time. |
-
-[TECHNICAL.md](TECHNICAL.md#why-film-grain-gets-special-treatment) has the measurements
-behind each step, and what was tried and dropped.
-
-### What AV1 grain cannot do
-
-- **It needs a player that draws it.** dav1d does (mpv, VLC, desktop browsers). Some
-  hardware decoders do not, and show the smoother picture.
-- **It cannot match coarse grain.** It comes out finer than the source's.
-- **It repeats within a frame**, which can show as faint patterns when paused.
-- **It is matched on a few frames of each scene**, so it can be a little too strong or
-  weak in places.
+- **Some players show no grain.** mpv, VLC and desktop browsers draw it (through
+  dav1d). Some hardware decoders ignore it and show the smoother picture underneath.
+- **Coarse grain comes out finer.** The softest grain AV1 can draw without visible
+  patterns is still crisper than the coarsest film grain.
+- **A paused frame can show faint repeating patterns.** The player builds each frame's
+  grain from one small tile.
+- **Its strength can be a little off in places.** It is matched to the source on a few
+  frames of each scene, not on every frame.
 
 ## How it works
 
-autotranscode decides what to encode and how, and drives these tools:
-
-| Tool | What it does here |
-|---|---|
-| [SVT-AV1](https://github.com/AOMediaCodec/SVT-AV1) | Encodes |
-| [Av1an](https://github.com/rust-av/Av1an) | Finds the scenes and encodes them in parallel |
-| [SvtFgEssential](https://github.com/nekotrix/SVT-AV1-Essential) | Estimates the source's grain, frame by frame |
-| [grav1synth](https://github.com/rust-av/grav1synth) | Writes the grain into the finished AV1 stream |
-| [av-scenechange](https://github.com/rust-av/av-scenechange) | Finds the scenes for `regrain` |
-| [jellyfin-ffmpeg](https://github.com/jellyfin/jellyfin-ffmpeg) | Reads, decodes and muxes |
-
-[TECHNICAL.md](TECHNICAL.md) explains the design, how the settings were arrived at, and
+autotranscode decides what to encode and how, and drives
+[SVT-AV1](https://github.com/AOMediaCodec/SVT-AV1),
+[Av1an](https://github.com/rust-av/Av1an),
+[SvtFgEssential](https://github.com/nekotrix/SVT-AV1-Essential),
+[grav1synth](https://github.com/rust-av/grav1synth),
+[av-scenechange](https://github.com/rust-av/av-scenechange) and
+[jellyfin-ffmpeg](https://github.com/jellyfin/jellyfin-ffmpeg)
+([what each does](TECHNICAL.md#the-tools)). [TECHNICAL.md](TECHNICAL.md) explains the
+design, how the settings were arrived at, and
 [what is kept when a run stops](TECHNICAL.md#resuming-in-detail).
 
 ## Development
