@@ -425,6 +425,15 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
         if not found:
             print("nothing forgotten")
             return 1
+    # Said before the dry run returns and before the question, so that neither is
+    # taken for a check of them.
+    if unchecked := sorted(record.output for key, record in found.items()
+                           if record.output and placed.get(key) is None):
+        print("could not be placed (recorded relative to the folder `run` ran in, or "
+              "through a link that loops), so not checked; delete any still in place, "
+              "which `run` no longer knows for an encode once it is forgotten:")
+        for output in unchecked:
+            print(f"  {output}")
     if args.dry_run:
         print(f"{len(found)} record(s); nothing forgotten (dry run)")
         return 0
@@ -441,6 +450,16 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
         if answer.strip().lower() not in {"y", "yes"}:
             print("nothing forgotten")
             return 1
+    # Looked at again: one put back while the question waited keeps its record.
+    if returned := {key: output for key in found
+                    if (output := placed.get(key)) is not None and output.exists()}:
+        print("back in place since they were listed, so their records stay:")
+        for output in sorted(set(returned.values())):
+            print(f"  {output}")
+        found = {key: record for key, record in found.items() if key not in returned}
+        if not found:
+            print("nothing forgotten")
+            return 1
     dropped = ledger.forget(found)
     forgotten = len(dropped)
     print(f"{forgotten} record(s) forgotten")
@@ -450,14 +469,6 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
     if forgotten < len(found):
         print(f"{len(found) - forgotten} changed since they were listed, so they stay; "
               "run `forget` again to see them as they are now")
-    outputs = {key: placed.get(key) for key in dropped if found[key].output}
-    if unchecked := sorted(found[key].output for key, output in outputs.items()
-                           if output is None):
-        print("could not be placed (recorded relative to the folder `run` ran in, or "
-              "through a link that loops), so not checked; delete any still in place, "
-              "which `run` no longer knows for an encode:")
-        for output in unchecked:
-            print(f"  {output}")
     return 0
 
 

@@ -5089,6 +5089,24 @@ class TestStopAfterTheEncode(unittest.TestCase):
         self.assertIn("its folder could not be written to the disk", "\n".join(logged.output))
         self.assertFalse(self.work.exists(), "its work cleaned up as for any finished film")
 
+    def test_a_folder_the_disk_will_not_sync_is_said_with_the_source_kept_anyway(self):
+        # replace_source off: no "source kept" warning to carry it, and a power cut
+        # could still leave the ledger calling the film done with no encode.
+        real = util.flush
+
+        def flush(path: Path) -> None:
+            if path.is_dir():
+                raise OSError(errno.EIO, "Input/output error")
+            real(path)
+
+        self.grain.side_effect = lambda _read, base, *_args: (base, None)
+        with unittest.mock.patch.object(pipeline, "flush", flush), \
+                self.assertLogs(util.log, "WARNING") as logged:
+            self.assertEqual(self._run().status, "done")
+        said = "\n".join(logged.output)
+        self.assertIn("its folder could not be written to the disk", said)
+        self.assertIn("`autotranscode forget` its source", said)
+
     def test_a_stop_while_the_source_s_times_are_put_back_keeps_it_too(self):
         self.timing.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
@@ -6715,6 +6733,22 @@ class TestForget(unittest.TestCase):
             self.assertIn("Forget these 2 records?", asked.call_args.args[0])
             self.assertEqual((code, self._left()), (0 if left == [] else 1, left), answer)
 
+    def test_an_encode_put_back_while_asking_keeps_its_record(self):
+        output_a = self.films["A"][1]
+
+        def put_back(_question: str) -> str:
+            output_a.write_bytes(b"o")
+            return "y"
+
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                unittest.mock.patch("builtins.input", side_effect=put_back):
+            code, said = self._forget(str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn(f"back in place since they were listed, so their records stay:\n"
+                      f"  {output_a}", said)
+        self.assertIn("1 record(s) forgotten", said)
+        self.assertEqual(self._left(), ["A.mkv"])
+
     def test_one_record_is_forgotten_without_asking(self):
         with unittest.mock.patch("builtins.input") as asked:
             code, _ = self._forget(str(self.films["A"][0]))
@@ -6783,6 +6817,11 @@ class TestForget(unittest.TestCase):
             code, _ = self._forget(str(self.root / "out" / "D.av1.mkv"))
         self.assertEqual(code, 1)
         self.assertIn("name their sources instead", logged.output[-1])
+        with contextlib.chdir(self.root):
+            code, said = self._forget("--dry-run", str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn("so not checked", said, "said in the dry run too")
+        self.assertIn("  out/D.av1.mkv", said)
         with contextlib.chdir(self.root):
             code, said = self._forget(str(source))
         self.assertEqual(code, 0)
@@ -7071,6 +7110,25 @@ class TestRegrain(unittest.TestCase):
             self.ledger.record(Path(f"/lib/{name}.mkv"), Record(
                 source=f"/lib/{name}.mkv", status="done", output=str(self.out / f"{name}.av1.mkv")))
         self.ledger.record(Path("/lib/C.mkv"), Record(source="/lib/C.mkv", status="failed"))
+
+    def test_an_encode_deleted_meanwhile_is_not_brought_back(self):
+        # Deleted to be made again from its source, and forgotten, while the new
+        # version was copied back: put in its place, it came back unrecorded.
+        with tempfile.TemporaryDirectory() as tmp:
+            new, output = Path(tmp) / "new.mkv", Path(tmp) / "Film.av1.mkv"
+            new.write_bytes(b"the new film")
+            output.write_bytes(b"old")
+            real = shutil.copyfile
+
+            def deleted_while_copying(src, dst):
+                output.unlink()
+                return real(src, dst)
+
+            with unittest.mock.patch.object(regrain.shutil, "copyfile",
+                                            deleted_while_copying), \
+                    self.assertRaisesRegex(FileNotFoundError, "deleted while"):
+                regrain.put_back(new, output)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["new.mkv"])
 
     def test_folders_and_files_name_finished_films(self):
         found, strangers = regrain.targets([self.out], self.ledger)

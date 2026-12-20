@@ -1154,6 +1154,11 @@ def _transcode(
         watch.describe_saving(100.0 * (1 - output_bytes / info.size_bytes)),
     )
 
+    if unsynced:
+        # Said whatever replace_source is: a power cut could still take the name, and
+        # the ledger would then call the film done with no encode to show for it.
+        log.warning("  %s; if %s is missing after a power cut, `autotranscode forget` "
+                    "its source and run it again", unsynced, final.name)
     if cfg.output.replace_source and (unsynced or not whole):
         log.warning("  source kept, though output.replace_source is on: %s",
                     damaged or unsynced or "the output could not be confirmed to be as "

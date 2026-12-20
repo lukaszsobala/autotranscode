@@ -468,6 +468,7 @@ def _fix(path: Path, chain: Toolchain, cfg: Config, ledger: Ledger) -> Verdict:
             return Verdict("skipped: the file changed while it was being fixed")
         if part.parent == path.parent:
             flush(part)
+            regrain.still_there(path)
             os.replace(part, path)
         else:
             # Not regrain's own ".regrain.part", which a regrain may be writing.

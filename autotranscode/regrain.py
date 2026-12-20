@@ -30,6 +30,7 @@ while the other works.
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import json
 import os
 import shutil
@@ -407,6 +408,16 @@ def notes(text: str | None, work: Path) -> dict[str, object]:
     return kept
 
 
+def still_there(output: Path) -> None:
+    """Raise FileNotFoundError when `output` was deleted while its new version was
+    made: put in its place, the new one would bring back an encode that was
+    deleted, and maybe forgotten, to be made again from its source."""
+    if not output.exists():
+        raise FileNotFoundError(errno.ENOENT, "deleted while it was being written "
+                                "again, so the new version is not put in its place",
+                                str(output))
+
+
 def put_back(new: Path, output: Path, suffix: str = PART_SUFFIX) -> None:
     """Write the new video `new` over `output`: copied beside it, to `output` +
     `suffix`, then renamed, so `output` is the old video or the new one, never half
@@ -419,6 +430,7 @@ def put_back(new: Path, output: Path, suffix: str = PART_SUFFIX) -> None:
         if part.stat().st_size != size:
             raise OSError(f"{part}: {part.stat().st_size} bytes written of {size}")
         flush(part)
+        still_there(output)   # the copy can take minutes
         os.replace(part, output)
     except BaseException:
         part.unlink(missing_ok=True)
@@ -526,6 +538,7 @@ def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
             check(chain, output, part, old_video=video)
             if part.parent == output.parent:
                 flush(part)
+                still_there(output)
                 os.replace(part, output)
             else:
                 put_back(part, output)
