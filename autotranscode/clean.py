@@ -64,6 +64,7 @@ def plan(
     directories besides those in the work directory; `samples` removes them whole.
     """
     known = _sources(cfg, ledger, sources)
+    holder = pipeline.run_holder(cfg)
     settings = pipeline.settings_keys(cfg, chain)
     sizes = pipeline.size_keys(cfg, chain)
     entries: list[Entry] = []
@@ -73,7 +74,7 @@ def plan(
         if not (work.is_dir() and DIGEST.fullmatch(work.name)):
             continue
         source = _recorded_source(work) or known.get(work.name)
-        remove, reason = _judge(work, source, cfg, ledger, settings, sizes, roots,
+        remove, reason = _judge(work, source, cfg, ledger, settings, sizes, roots, holder,
                                 unknown=unknown, everything=everything)
         decided[work.name] = remove
         only = None
@@ -88,7 +89,7 @@ def plan(
         digest = staged.name[:16]
         if not DIGEST.fullmatch(digest):
             continue
-        if _running(cfg.work_dir / digest):
+        if _running(cfg.work_dir / digest, holder):
             entries.append(Entry(staged, _size([staged]), False, "in use by a running encode"))
         elif staged.name.endswith(".out.mkv"):
             entries.append(Entry(staged, _size([staged]), True, "a half-written output"))
@@ -104,7 +105,8 @@ def plan(
     for source in {*known.values()}:
         output = _output(source, cfg, roots)
         part = output.with_name(output.name + ".part") if output else None
-        if part and part.is_file() and not _running(cfg.work_dir / pipeline.source_digest(source)):
+        if part and part.is_file() and not _running(
+                cfg.work_dir / pipeline.source_digest(source), holder):
             entries.append(Entry(part, _size([part]), True, "a half-written output"))
 
     now = time.time()
@@ -171,10 +173,11 @@ def _samples_done(sample_set: Path) -> bool:
 
 def _judge(
     work: Path, source: Path | None, cfg: Config, ledger: Ledger, settings: set[str],
-    sizes: set[str], roots: Sequence[Path], *, unknown: bool, everything: bool,
+    sizes: set[str], roots: Sequence[Path], holder: int | None = None, *, unknown: bool,
+    everything: bool,
 ) -> tuple[bool, str]:
-    """Whether a work directory goes, and why."""
-    if _running(work):
+    """Whether a work directory goes, and why. `holder`: pipeline.run_holder."""
+    if _running(work, holder):
         return False, "in use by a running encode"
     if source is None:
         if unknown or everything:
@@ -240,12 +243,20 @@ def _recorded_source(work: Path) -> Path | None:
         return None
 
 
-def _running(work: Path) -> bool:
-    """Whether the run that marked `work` as its own is still alive."""
+def _running(work: Path, holder: int | None = None) -> bool:
+    """Whether the run that marked `work` as its own is still alive.
+
+    `holder` is the pid in the work directory's lock (pipeline.run_holder). A mark
+    with that pid is the running one's, whatever `kill` says here: a run in Docker,
+    looked at from outside it or the other way round, has a pid that means nothing
+    to this process, and was taken for gone, its encode cleaned away under it.
+    """
     try:
         pid = int((work / pipeline.RUNNING_FILE).read_text(encoding="ascii"))
     except (OSError, ValueError):
         return False
+    if holder is not None and holder in (0, pid):
+        return True     # 0: held by a run whose pid could not be read
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

@@ -9,17 +9,19 @@ change is made under a lock against what is on disk at that moment.
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import fcntl
 import itertools
 import json
 import os
+import stat
 import tempfile
-from collections.abc import Callable, Collection, Iterator
-from dataclasses import asdict, dataclass, fields
+from collections.abc import Callable, Collection, Iterator, Mapping
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
-from .util import log
+from .util import flush, log
 
 
 @dataclass(slots=True)
@@ -76,6 +78,22 @@ def _key(path: Path) -> str:
         return f"{path.resolve()}::{path.stat().st_size}"
     except OSError:
         return str(path.resolve())
+
+
+def sized(path: Path) -> Callable[[Record], Record]:
+    """A change for Ledger.change: the size of the encode at `path`, for a record that
+    still names it. Read under the ledger's lock, not before: an encode deleted
+    meanwhile, its record forgotten and its source encoded again to the same path
+    would otherwise get the old file's size, and a record forgotten and encoded
+    again elsewhere this file's."""
+    def change(kept: Record) -> Record:
+        if not kept.output or Path(kept.output).resolve() != path.resolve():
+            return kept
+        try:
+            return replace(kept, output_bytes=path.stat().st_size)
+        except FileNotFoundError:
+            return kept
+    return change
 
 
 class Ledger:
@@ -201,6 +219,67 @@ class Ledger:
         with self._changing():
             if key in self.records:
                 self.records[key] = change(self.records[key])
+
+    def forget(self, chosen: Mapping[str, Record]) -> list[str]:
+        """Drop the records in `chosen` (key: the record as it was shown), so that
+        `run` takes their sources up again as if new, and their estimates with them:
+        an estimate of too small a saving would skip the source all the same, and a
+        film to be made again is wanted whatever it saves. Returns the keys that went.
+
+        A record no longer as it was shown stays: another process changed it since,
+        and a `run` may have finished the source again under the same key, which
+        nobody chose to forget.
+
+        Each record goes to `forgotten_path` first, with its estimate: a forget of
+        a folder one level too high would otherwise cost a library's records for
+        good. Not written there, it is not forgotten."""
+        with self._changing():
+            dropped = [key for key, record in chosen.items()
+                       if self.records.get(key) == record]
+            if dropped:
+                self._keep_aside(dropped)
+            for key in dropped:
+                del self.records[key]
+                self.guesses.pop(key, None)
+        return dropped
+
+    @property
+    def forgotten_path(self) -> Path:
+        """Where `forget` keeps what it drops: one JSON object a line, only added to."""
+        return self.path.with_name(self.path.name + ".forgotten")
+
+    def _keep_aside(self, keys: list[str]) -> None:
+        when = dt.datetime.now().isoformat(timespec="seconds")
+        lines = []
+        for key in keys:
+            guess = self.guesses.get(key)
+            lines.append(json.dumps({
+                "forgotten_at": when, "key": key, "record": asdict(self.records[key]),
+                "estimate": asdict(guess) if guess else None,
+            }, sort_keys=True))
+        # As private as the ledger, whose saves (NamedTemporaryFile) leave it 0600: it
+        # holds the same paths and reasons.
+        fd = os.open(self.forgotten_path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        with open(fd, "a+b") as handle:
+            if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
+                try:
+                    os.fchmod(fd, 0o600)
+                except OSError as exc:   # another's: then nothing is forgotten
+                    raise OSError(exc.errno, f"{self.forgotten_path} can be read by "
+                                  "others and is not ours to make private") from exc
+            # A write cut short before (a full disk) leaves half a line; started on
+            # a line of its own, each entry here still reads whole.
+            handle.seek(0, os.SEEK_END)
+            if handle.tell():
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    lines.insert(0, "")
+            handle.write("".join(f"{line}\n" for line in lines).encode())
+            handle.flush()
+            os.fsync(handle.fileno())
+        # A new file's name is on the disk only once its folder is: otherwise the
+        # ledger's next save could reach the disk first, and a power cut lose both.
+        flush(self.forgotten_path.parent)
 
     def guess(self, source: Path, settings: str | Collection[str]) -> Guess | None:
         """The estimate for `source` made with these settings, if there is one.

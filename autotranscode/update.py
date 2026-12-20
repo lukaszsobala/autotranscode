@@ -16,7 +16,6 @@ need sudo, which an unattended run does not have.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import os
@@ -307,20 +306,10 @@ class Run:
 
 def running(cfg: Config) -> Run | None:
     """The `run` holding this work directory, if any."""
-    from .pipeline import RUN_LOCK, RUNNING_FILE, SOURCE_FILE
+    from .pipeline import RUNNING_FILE, SOURCE_FILE, run_holder
 
-    try:
-        handle = (cfg.work_dir / RUN_LOCK).open("r", encoding="ascii")
-    except OSError:
-        return None
-    with handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            text = handle.read().strip()
-        else:
-            return None   # nobody holds it
-    pid = int(text) if text.isdigit() else 0
+    if (pid := run_holder(cfg)) is None:
+        return None   # nobody holds it
     for marker in cfg.work_dir.glob(f"*/{RUNNING_FILE}"):
         try:
             if marker.read_text(encoding="ascii").strip() == str(pid):

@@ -242,6 +242,10 @@ def stop_signals() -> Iterator[StopRequest]:
     All three now set a flag and raise KeyboardInterrupt, so there is exactly one stop
     path. A second signal restores the default handler first, so an operator who
     really wants out is never trapped by a tool that is slow to wind down.
+
+    A signal the process was started ignoring stays ignored: `nohup` ignores the
+    hangup so that a run outlives its SSH session, and taking the hangup over
+    stopped the run as the session closed all the same.
     """
     state = StopRequest()
 
@@ -250,7 +254,8 @@ def stop_signals() -> Iterator[StopRequest]:
         signal.signal(signum, signal.SIG_DFL)
         raise KeyboardInterrupt
 
-    stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    stops = [sig for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+             if signal.getsignal(sig) != signal.SIG_IGN]
     previous = {sig: signal.signal(sig, handle) for sig in stops}
     try:
         yield state
@@ -610,6 +615,12 @@ class AlreadyRunning(Exception):
     """Another `run` holds the work directory."""
 
 
+# How long `only_run` waits out a look at the lock (run_holder) before it takes the
+# lock for a run: a look holds it for as long as opening and reading a file takes.
+LOOK_TRIES = 10
+LOOK_WAIT = 0.05
+
+
 @contextlib.contextmanager
 def only_run(cfg: Config) -> Iterator[None]:
     """Hold the work directory for this run, or raise AlreadyRunning.
@@ -624,17 +635,47 @@ def only_run(cfg: Config) -> Iterator[None]:
     """
     cfg.work_dir.mkdir(parents=True, exist_ok=True)
     with (cfg.work_dir / RUN_LOCK).open("a+", encoding="ascii") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            handle.seek(0)
-            holder = handle.read().strip() or "unknown"
-            raise AlreadyRunning(
-                f"another run is working in {cfg.work_dir} (pid {holder})") from None
+        for tries_left in range(LOOK_TRIES, -1, -1):
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                # A `clean` or an `update` looking to see who runs holds it shared
+                # for a moment; a run holds it for good. Refused at once, a run
+                # started beside a `clean` did not start.
+                if tries_left:
+                    time.sleep(LOOK_WAIT)
+                    continue
+                handle.seek(0)
+                holder = handle.read().strip() or "unknown"
+                raise AlreadyRunning(
+                    f"another run is working in {cfg.work_dir} (pid {holder})") from None
         handle.truncate(0)
         handle.write(str(os.getpid()))
         handle.flush()
         yield   # the lock goes when the file closes
+
+
+def run_holder(cfg: Config) -> int | None:
+    """The pid of the `run` or `regrain` holding the work directory (`only_run`), as
+    that process sees pids; 0 when one holds it but its pid cannot be read; None
+    when none does.
+
+    The lock is the kernel's, so it is seen from inside Docker and outside it alike,
+    where a pid is not: a container numbers its processes apart from the host. A
+    look takes the lock shared for a moment, as briefly as `only_run` writes its pid.
+    """
+    try:
+        handle = (cfg.work_dir / RUN_LOCK).open("r", encoding="ascii")
+    except OSError:
+        return None
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            text = handle.read().strip()
+            return int(text) if text.isdigit() else 0
+    return None
 
 
 def _work_path(source: Path, cfg: Config) -> Path:
@@ -1089,7 +1130,15 @@ def _transcode(
         # does not exist or is the complete file, never anything in between.
         flush(muxed)
         os.replace(muxed, final)
-    flush(final.parent)
+    # The encode has its name now, so it is done whatever this says: failed, the run
+    # would record a failure for a finished film and leave its work behind. Only
+    # the source waits for a folder known to be on the disk, since a power cut
+    # could still take the new name with it.
+    try:
+        flush(final.parent)
+        unsynced = None
+    except OSError as exc:
+        unsynced = f"its folder could not be written to the disk ({exc})"
 
     if final != intended:
         _cleanup(work, cfg, table)
@@ -1105,10 +1154,15 @@ def _transcode(
         watch.describe_saving(100.0 * (1 - output_bytes / info.size_bytes)),
     )
 
-    if cfg.output.replace_source and not whole:
+    if unsynced:
+        # Said whatever replace_source is: a power cut could still take the name, and
+        # the ledger would then call the film done with no encode to show for it.
+        log.warning("  %s; if %s is missing after a power cut, `autotranscode forget` "
+                    "its source and run it again", unsynced, final.name)
+    if cfg.output.replace_source and (unsynced or not whole):
         log.warning("  source kept, though output.replace_source is on: %s",
-                    damaged or "the output could not be confirmed to be as long as the "
-                               "source")
+                    damaged or unsynced or "the output could not be confirmed to be as "
+                                           "long as the source")
     elif cfg.output.replace_source:
         source.unlink()
         log.info("  source deleted (output.replace_source is on)")
@@ -1118,7 +1172,9 @@ def _transcode(
     return Record(
         source=str(source),
         status="done",
-        output=str(final),
+        # Whole, not as the source was named: "run film.mkv" in its folder left
+        # "film.av1.mkv", which another folder's `forget` or `check` read as its own.
+        output=str(final.absolute()),
         source_bytes=info.size_bytes,
         output_bytes=output_bytes,
         grain_psnr=report.mean_psnr if report else None,

@@ -8,6 +8,7 @@ import datetime as dt
 import shlex
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import (
@@ -29,7 +30,7 @@ from . import (
     versions,
     watch,
 )
-from .state import Guess, Ledger
+from .state import Guess, Ledger, Record
 from .util import (
     CommandError,
     child_locale,
@@ -182,6 +183,19 @@ def build_parser() -> argparse.ArgumentParser:
                            help="write again in step the files whose sound runs ahead: "
                                 "the same tracks and packets, the date kept")
 
+    forget_cmd = sub.add_parser(
+        "forget",
+        help="drop what the ledger says about sources or their encodes, so that `run` "
+             "takes them up again: to encode a film again, delete its encode and forget it",
+    )
+    forget_cmd.add_argument("inputs", nargs="+", type=Path,
+                            help="sources or encodes, or folders of them; an encode "
+                                 "deleted already is named by where it was")
+    forget_cmd.add_argument("-n", "--dry-run", action="store_true",
+                            help="list what would be forgotten, forget nothing")
+    forget_cmd.add_argument("-y", "--yes", action="store_true",
+                            help="forget more than one record without asking")
+
     sub.add_parser("doctor", help="check that the required tools are present and capable")
 
     update_cmd = sub.add_parser(
@@ -297,6 +311,164 @@ def cmd_clean(args: argparse.Namespace, cfg: config.Config, chain: tools.Toolcha
         print("dry run: nothing removed")
         return 0
     print(f"removed {human_size(clean.remove(entries))}")
+    return 0
+
+
+def _filed_path(key: str) -> Path:
+    """The source a ledger key names (state._key: its resolved path, then "::" and its
+    size when it could be read)."""
+    path, mark, size = key.rpartition("::")
+    return Path(path if mark and size.isdigit() else key)
+
+
+def _resolved(path: Path) -> Path | None:
+    """`path` resolved, or None when a link on the way loops. Resolved loosely, a
+    loop raises before Python 3.13 (one such record stopped `forget` for every
+    film) and goes unnoticed from 3.13 on; strictly, it raises on both, and so
+    does a path that is not there, which is allowed: an encode deleted already is
+    named by where it was."""
+    try:
+        return path.resolve(strict=True)
+    except FileNotFoundError:
+        pass
+    except (OSError, RuntimeError):
+        return None
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _recorded_output(key: str, record: Record, given: Sequence[Path] = ()) -> Path | None:
+    """Where `record`'s encode is, whatever folder this runs in; None when that
+    cannot be told.
+
+    Records made before outputs were kept whole may name it relative to the folder
+    `run` ran in, which they do not record. One written beside its source is placed
+    only through a path `given` on the command line: the encode, or the source as
+    `run` was given it, beside which a file of the source's name is the file the
+    key names. Not beside the file the key names: the key is resolved, and a source
+    named through a link had its encode written beside the link, not its target.
+    Any other relative output (a relative output.directory or -o) is not placed,
+    nor one reached through a link that loops."""
+    output = Path(record.output)
+    if output.is_absolute():
+        return _resolved(output)
+    source = Path(record.source)
+    if output.parent != source.parent:
+        return None
+    filed = _filed_path(key)
+    for item in given:
+        if (item.name in (output.name, source.name)
+                and _resolved(item.parent / source.name) == filed
+                and (folder := _resolved(item.parent)) is not None):
+            return _resolved(folder / output.name)     # None if the encode is a loop
+    return None
+
+
+def _matches(path: Path, named: list[Path]) -> bool:
+    return any(path.is_relative_to(item) for item in named)
+
+
+def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
+    """Drop the records of the named sources and encodes from the ledger.
+
+    The ledger knows a film is done whether or not its encode is still where it was
+    written, so that an encode moved away is not made again. A film to be made
+    again -- `check` found damage no remux puts right -- is deleted, then forgotten.
+    """
+    ledger = Ledger(cfg.state_path)
+    given = [item.expanduser().absolute() for item in args.inputs]
+    named = []
+    for item in given:
+        if (resolved := _resolved(item)) is None:
+            log.error("%s: a link on the way loops", item)
+            return 1
+        named.append(resolved)
+    placed = {key: _recorded_output(key, record, given)
+              for key, record in ledger.records.items() if record.output}
+    found = {key: record for key, record in ledger.records.items()
+             if _matches(_filed_path(key), named)
+             or ((output := placed.get(key)) is not None and _matches(output, named))}
+    # Encodes the paths given could not be checked against: recorded relative to
+    # where `run` ran, or through a link that loops. Said, so that a folder's
+    # success (or its dry run) is not taken for all of it.
+    unplaced = sum(1 for key, output in placed.items()
+                   if output is None and key not in found)
+    if not found:
+        log.error("the ledger has nothing about %s",
+                  ", ".join(str(item) for item in args.inputs))
+        if unplaced:
+            log.error("some encodes could not be placed (recorded relative to the folder "
+                      "`run` ran in, which the ledger does not say, or through a link that "
+                      "loops); name their sources instead")
+        return 1
+    for record in found.values():
+        print(f"{record.status:<8} {record.source}"
+              + (f"\n         -> {record.output}" if record.output else ""))
+    if unplaced and any(item.is_dir() for item in named):
+        print(f"{unplaced} other encode(s) could not be placed (recorded relative to the "
+              "folder `run` ran in, or through a link that loops), so a folder could not "
+              "be checked against them; name their sources to forget them")
+    # An encode still in place stays known: its record is what keeps `run` from taking
+    # it for a new film (leave_out_outputs) and, with AV1 sources and replace_source,
+    # encoding it again and deleting it. Forgotten, it gained nothing either: `run`
+    # leaves a source alone while its encode is where it would write it.
+    in_place = {key: output for key in found
+                if (output := placed.get(key)) is not None and output.exists()}
+    if in_place:
+        print("these encodes are still in place, so their records stay; delete them "
+              "first, then forget them:")
+        for output in sorted(set(in_place.values())):
+            print(f"  {output}")
+        found = {key: record for key, record in found.items() if key not in in_place}
+        if not found:
+            print("nothing forgotten")
+            return 1
+    # Said before the dry run returns and before the question, so that neither is
+    # taken for a check of them.
+    if unchecked := sorted(record.output for key, record in found.items()
+                           if record.output and placed.get(key) is None):
+        print("could not be placed (recorded relative to the folder `run` ran in, or "
+              "through a link that loops), so not checked; delete any still in place, "
+              "which `run` no longer knows for an encode once it is forgotten:")
+        for output in unchecked:
+            print(f"  {output}")
+    if args.dry_run:
+        print(f"{len(found)} record(s); nothing forgotten (dry run)")
+        return 0
+    # One film is what `check` sends here. More is a folder, or a library: every one
+    # of its films encoded again, hours each, for a path one level too high. A record
+    # forgotten is gone; only a copy of the ledger brings it back.
+    if len(found) > 1 and not args.yes:
+        if not sys.stdin.isatty():
+            log.error("%d records match; nothing forgotten. Rerun with --yes to forget "
+                      "them all, or --dry-run to list them", len(found))
+            return 1
+        answer = input(f"Forget these {len(found)} records? `run` then encodes each "
+                       "of them again. [y/N] ")
+        if answer.strip().lower() not in {"y", "yes"}:
+            print("nothing forgotten")
+            return 1
+    # Looked at again: one put back while the question waited keeps its record.
+    if returned := {key: output for key in found
+                    if (output := placed.get(key)) is not None and output.exists()}:
+        print("back in place since they were listed, so their records stay:")
+        for output in sorted(set(returned.values())):
+            print(f"  {output}")
+        found = {key: record for key, record in found.items() if key not in returned}
+        if not found:
+            print("nothing forgotten")
+            return 1
+    dropped = ledger.forget(found)
+    forgotten = len(dropped)
+    print(f"{forgotten} record(s) forgotten")
+    if forgotten:
+        print(f"a copy of each is kept in {ledger.forgotten_path}; TECHNICAL.md says how "
+              "to put one back")
+    if forgotten < len(found):
+        print(f"{len(found) - forgotten} changed since they were listed, so they stay; "
+              "run `forget` again to see them as they are now")
     return 0
 
 
@@ -510,6 +682,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "clean":
         return cmd_clean(args, cfg, chain)
+
+    if args.command == "forget":
+        return cmd_forget(args, cfg)
 
     if args.command == "status":
         print(Ledger(cfg.state_path).summary())

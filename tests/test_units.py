@@ -9,6 +9,8 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import dataclasses
+import errno
+import fcntl
 import hashlib
 import io
 import itertools
@@ -20,6 +22,7 @@ import random
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -52,6 +55,7 @@ from autotranscode import (
     sample,
     scenegrain,
     scenes,
+    state,
     tools,
     update,
     util,
@@ -514,6 +518,22 @@ class TestDiscovery(unittest.TestCase):
 
 
 class TestLedger(unittest.TestCase):
+    def test_a_size_is_read_when_the_record_is_changed_not_before(self):
+        # Read before the ledger's lock, it could be an old encode's: deleted, its
+        # record forgotten and its source encoded again to the same path meanwhile.
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "Film.av1.mkv"
+            video.write_bytes(b"old")
+            change = state.sized(video)
+            kept = Record(str(Path(tmp) / "Film.mkv"), "done", output=str(video),
+                          output_bytes=1)
+            video.write_bytes(b"the new one")
+            self.assertEqual(change(kept).output_bytes, len(b"the new one"))
+            elsewhere = replace(kept, output=str(Path(tmp) / "other.av1.mkv"))
+            self.assertEqual(change(elsewhere), elsewhere, "another encode's record")
+            video.unlink()
+            self.assertEqual(change(kept), kept, "an encode deleted meanwhile")
+
     def test_a_newer_versions_field_does_not_lose_the_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state.json"
@@ -887,6 +907,22 @@ class TestStaging(unittest.TestCase):
         self.assertFalse(staged_out.exists(), "nothing should be left in staging")
         self.assertEqual(record.output, str(destination))
 
+    def test_the_record_names_the_output_whole_however_the_source_was_named(self):
+        # "run film.mkv" in its folder: the output was recorded as "film.av1.mkv",
+        # which `forget` and `check` then read against whatever folder they ran in.
+        self.cfg.grain.mode = "never"
+        self.cfg.output.min_saving_percent = 10.0
+        staged_out = pipeline.staged_output_path(self.source, self.cfg)
+        staged_out.parent.mkdir(parents=True, exist_ok=True)
+        info = self._info()
+        work = self._stub_externals(b"o" * 8)
+        with contextlib.chdir(self.root / "library"):
+            record = pipeline._transcode(
+                self.source, info, info, Path("out.mkv"), staged_out, work,
+                make_chain(), self.cfg, 0.0, dry_run=False,
+            )
+        self.assertEqual(record.output, str(self.root / "library" / "out.mkv"))
+
     def test_disabled_by_default(self):
         self.assertFalse(config.Config().staging.enabled)
 
@@ -941,6 +977,30 @@ class TestOneRunPerWorkDir(unittest.TestCase):
         holder.wait()
         with pipeline.only_run(self.cfg):
             pass
+
+    def test_a_look_at_the_lock_does_not_turn_a_run_away(self):
+        # `clean` and `update` take the lock shared for a moment to see who runs. A
+        # run starting in that moment was refused as if another were running.
+        self.cfg.work_dir.mkdir(parents=True, exist_ok=True)
+        look = (self.cfg.work_dir / pipeline.RUN_LOCK).open("a")
+        fcntl.flock(look, fcntl.LOCK_SH)
+        threading.Timer(2 * pipeline.LOOK_WAIT, look.close).start()
+        with pipeline.only_run(self.cfg):
+            self.assertEqual(pipeline.run_holder(self.cfg), os.getpid())
+
+    def test_update_reports_the_active_film_and_ignores_stale_marks(self):
+        active = self.cfg.work_dir / "active"
+        stale = self.cfg.work_dir / "stale"
+        for work, pid in ((active, os.getpid()), (stale, os.getpid() + 1)):
+            work.mkdir(parents=True)
+            (work / pipeline.RUNNING_FILE).write_text(str(pid))
+            (work / pipeline.SOURCE_FILE).write_text(f"/library/{work.name}.mkv")
+
+        with pipeline.only_run(self.cfg):
+            self.assertEqual(update.running(self.cfg), update.Run(os.getpid(), "active.mkv"))
+            (active / pipeline.RUNNING_FILE).unlink()
+            self.assertEqual(update.running(self.cfg), update.Run(os.getpid(), ""))
+        self.assertIsNone(update.running(self.cfg))
 
     def _run_cli(self, *flags: str, during: Any = None) -> tuple[int, unittest.mock.Mock]:
         settings = self.root / "config.toml"
@@ -1316,6 +1376,36 @@ class TestStopAndResume(unittest.TestCase):
                 os.kill(os.getpid(), signal.SIGHUP)
             self.assertTrue(stop.seen)
         self.assertEqual(signal.getsignal(signal.SIGHUP), previous)
+
+    def test_a_hangup_nohup_ignores_stays_ignored(self):
+        # nohup ignores SIGHUP so that a run outlives its SSH session. Taken over,
+        # the hangup stopped the run as the session closed all the same.
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGHUP, previous)
+        with pipeline.stop_signals() as stop:
+            self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+            os.kill(os.getpid(), signal.SIGHUP)
+            self.assertFalse(stop.seen)
+            # Ctrl-C and kill still stop it.
+            self.assertNotIn(signal.getsignal(signal.SIGTERM), (signal.SIG_DFL, signal.SIG_IGN))
+        self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+
+    def test_an_ignored_term_does_not_stop_the_run_but_an_interrupt_does(self):
+        for signum, handler in ((signal.SIGTERM, signal.SIG_IGN),
+                                (signal.SIGINT, signal.default_int_handler)):
+            previous = signal.signal(signum, handler)
+            self.addCleanup(signal.signal, signum, previous)
+
+        with pipeline.stop_signals() as stop:
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+            signal.raise_signal(signal.SIGTERM)
+            self.assertFalse(stop.seen)
+            with self.assertRaises(KeyboardInterrupt):
+                signal.raise_signal(signal.SIGINT)
+            self.assertTrue(stop.seen)
+
+        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
 
     def test_sample_encodes_stop_on_sigterm_and_hangup_as_run_does(self):
         pick_ = sample.Pick(id="1080p-1", band="1080p", source=str(self.source), start=60.0,
@@ -4982,6 +5072,41 @@ class TestStopAfterTheEncode(unittest.TestCase):
             self._replacing(self.info.duration)
         self.assertEqual(steps, ["F.av1.mkv.part", self.root.name])
 
+    def test_a_folder_the_disk_will_not_sync_keeps_the_source_of_a_finished_encode(self):
+        # The encode has its name by then: a failure recorded for it would leave it
+        # as "failed" for good, since the next run skips a file with an output.
+        real = util.flush
+
+        def flush(path: Path) -> None:
+            if path.is_dir():
+                raise OSError(errno.EIO, "Input/output error")
+            real(path)
+
+        with unittest.mock.patch.object(pipeline, "flush", flush), \
+                self.assertLogs(util.log, "WARNING") as logged:
+            self._replacing(self.info.duration)
+        self.assertTrue(self.source.exists())
+        self.assertIn("its folder could not be written to the disk", "\n".join(logged.output))
+        self.assertFalse(self.work.exists(), "its work cleaned up as for any finished film")
+
+    def test_a_folder_the_disk_will_not_sync_is_said_with_the_source_kept_anyway(self):
+        # replace_source off: no "source kept" warning to carry it, and a power cut
+        # could still leave the ledger calling the film done with no encode.
+        real = util.flush
+
+        def flush(path: Path) -> None:
+            if path.is_dir():
+                raise OSError(errno.EIO, "Input/output error")
+            real(path)
+
+        self.grain.side_effect = lambda _read, base, *_args: (base, None)
+        with unittest.mock.patch.object(pipeline, "flush", flush), \
+                self.assertLogs(util.log, "WARNING") as logged:
+            self.assertEqual(self._run().status, "done")
+        said = "\n".join(logged.output)
+        self.assertIn("its folder could not be written to the disk", said)
+        self.assertIn("`autotranscode forget` its source", said)
+
     def test_a_stop_while_the_source_s_times_are_put_back_keeps_it_too(self):
         self.timing.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
@@ -5142,6 +5267,40 @@ class TestClean(unittest.TestCase):
         source.unlink()
         self.assertTrue(self._plan()[work].remove)
 
+    def test_a_run_in_another_pid_namespace_is_seen_through_its_lock(self):
+        # A run in Docker, cleaned from outside it (or the other way round): the pid
+        # it wrote means nothing here, but the lock on run.lock is the kernel's.
+        source = self._film()
+        work = self._work(source)
+        their_pid = "999999999"     # no such process in this namespace
+        (work / pipeline.RUNNING_FILE).write_text(their_pid)
+        self.cfg.staging.enabled = True
+        staged = pipeline.staged_output_path(source, self.cfg)
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(b"half a film")
+        source.unlink()
+        with pipeline.only_run(self.cfg):
+            (self.cfg.work_dir / pipeline.RUN_LOCK).write_text(their_pid)
+            self.assertEqual(pipeline.run_holder(self.cfg), 999999999)
+            entries = self._plan(everything=True)
+            self.assertFalse(entries[work].remove)
+            self.assertFalse(entries[staged].remove)
+            # Held by a run whose pid could not be read: every mark counts.
+            (self.cfg.work_dir / pipeline.RUN_LOCK).write_text("")
+            self.assertEqual(pipeline.run_holder(self.cfg), 0)
+            self.assertFalse(self._plan(everything=True)[work].remove)
+        self.assertIsNone(pipeline.run_holder(self.cfg))
+        self.assertTrue(self._plan()[work].remove, "with the run gone")
+
+    def test_a_dead_runs_mark_does_not_protect_while_another_run_holds_the_lock(self):
+        source = self._film()
+        work = self._work(source)
+        (work / pipeline.RUNNING_FILE).write_text("999999998")
+        source.unlink()
+        with pipeline.only_run(self.cfg):
+            (self.cfg.work_dir / pipeline.RUN_LOCK).write_text("999999999")
+            self.assertTrue(self._plan()[work].remove)
+
     def test_work_from_before_it_named_its_source_is_matched_through_the_library(self):
         source = self._film()
         work = self._work(source)
@@ -5206,6 +5365,22 @@ class TestClean(unittest.TestCase):
         entries = self._plan()
         self.assertTrue(entries[part].remove)
         self.assertTrue(entries[staged_out].remove)
+
+    def test_an_active_runs_library_partial_output_is_protected_until_the_lock_goes(self):
+        source = self._film()
+        work = self._work(source)
+        foreign_pid = 999999999
+        (work / pipeline.RUNNING_FILE).write_text(str(foreign_pid))
+        output = pipeline.output_for(source, self.cfg)
+        part = output.with_name(output.name + ".part")
+        part.write_bytes(b"partial encode")
+        with unittest.mock.patch.object(clean.os, "kill", side_effect=ProcessLookupError):
+            with pipeline.only_run(self.cfg):
+                (self.cfg.work_dir / pipeline.RUN_LOCK).write_text(str(foreign_pid))
+                removable = {path for path, entry in self._plan(source, everything=True).items()
+                             if entry.remove}
+                self.assertNotIn(part, removable)
+            self.assertTrue(self._plan(source, everything=True)[part].remove)
 
     def test_a_staged_copy_follows_its_work(self):
         kept, gone = self._film("Kept.mkv"), self._film("Gone.mkv")
@@ -6457,6 +6632,468 @@ class TestHardwareDecode(unittest.TestCase):
             config.validate(cfg)
 
 
+class TestForget(unittest.TestCase):
+    """`forget`: a finished film made again, once its encode is deleted."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.library = self.root / "library"
+        self.library.mkdir()
+        self.settings = self.root / "config.toml"
+        self.settings.write_text(f'[paths]\nwork_dir = "{self.root / "work"}"\n'
+                                 f'state_file = "{self.root / "state.json"}"\n',
+                                 encoding="utf-8")
+        self.ledger = Ledger(self.root / "state.json")
+        self.films = {}
+        for name in ("A", "B"):
+            source = self.library / f"{name}.mkv"
+            source.write_bytes(b"s" * 10)
+            # Deleted already, as a film to be made again is before it is forgotten:
+            # the tests that want one in place write it.
+            output = self.library / f"{name}.av1.mkv"
+            self.ledger.record(source, Record(source=str(source), status="done",
+                                              output=str(output)))
+            self.films[name] = source, output
+
+    def _forget(self, *args: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with unittest.mock.patch.object(cli.tools, "detect", return_value=make_chain()), \
+                contextlib.redirect_stdout(out):
+            code = cli.main(["-q", "-c", str(self.settings), "forget", *args])
+        return code, out.getvalue()
+
+    def _left(self) -> list[str]:
+        return sorted(Path(r.source).name for r in Ledger(self.root / "state.json")
+                      .records.values())
+
+    def test_a_deleted_encode_is_forgotten_and_its_source_encoded_again(self):
+        source, output = self.films["A"]
+        code, said = self._forget(str(output))
+        self.assertEqual(code, 0)
+        self.assertIn("1 record(s) forgotten", said)
+        self.assertNotIn("so their records stay", said)
+        self.assertEqual(self._left(), ["B.mkv"])
+        ledger = Ledger(self.root / "state.json")
+        cfg = config.Config()
+        cfg.paths.work_dir = str(self.root / "work")
+        ran: list[Path] = []
+        with unittest.mock.patch.object(pipeline, "process_one",
+                                        lambda path, *_a, **_k: ran.append(path) or
+                                        Record(str(path), "done")):
+            pipeline.process_all([source, self.films["B"][0]], make_chain(), cfg, ledger)
+        self.assertEqual(ran, [source])
+
+    def test_a_source_names_its_record_too(self):
+        self.assertEqual(self._forget(str(self.films["B"][0]))[0], 0)
+        self.assertEqual(self._left(), ["A.mkv"])
+
+    def test_an_encode_still_in_place_keeps_its_record(self):
+        # Its record is what keeps `run` from taking the encode for a new film: with
+        # AV1 sources allowed and replace_source on, encoding it and deleting it.
+        source, output = self.films["A"]
+        output.write_bytes(b"o")
+        code, said = self._forget(str(source))
+        self.assertEqual(code, 1)
+        self.assertIn(f"still in place, so their records stay; delete them first, then "
+                      f"forget them:\n  {output}", said)
+        self.assertIn("nothing forgotten", said)
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        self.assertFalse(self.ledger.forgotten_path.exists())
+        # Among others, the rest go.
+        code, said = self._forget("--yes", str(self.library))
+        self.assertEqual((code, self._left()), (0, ["A.mkv"]))
+        self.assertIn("1 record(s) forgotten", said)
+        ledger = Ledger(self.root / "state.json")
+        self.assertEqual(pipeline.leave_out_outputs([output, source], ledger), ([source], 1))
+
+    def test_a_folder_names_everything_in_it_and_a_dry_run_forgets_nothing(self):
+        code, said = self._forget("--dry-run", str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn("2 record(s); nothing forgotten", said)
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        self._forget("--yes", str(self.library))
+        self.assertEqual(self._left(), [])
+
+    def test_more_than_one_record_is_forgotten_only_when_asked_for(self):
+        # A folder one level too high would set a whole library to be encoded again.
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=False), \
+                self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget(str(self.library))     # no terminal to ask on
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", logged.output[0])
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        for answer, left in (("", ["A.mkv", "B.mkv"]), ("n", ["A.mkv", "B.mkv"]),
+                             ("y", [])):
+            with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                    unittest.mock.patch("builtins.input", return_value=answer) as asked:
+                code, _ = self._forget(str(self.library))
+            asked.assert_called_once()
+            self.assertIn("Forget these 2 records?", asked.call_args.args[0])
+            self.assertEqual((code, self._left()), (0 if left == [] else 1, left), answer)
+
+    def test_an_encode_put_back_while_asking_keeps_its_record(self):
+        output_a = self.films["A"][1]
+
+        def put_back(_question: str) -> str:
+            output_a.write_bytes(b"o")
+            return "y"
+
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                unittest.mock.patch("builtins.input", side_effect=put_back):
+            code, said = self._forget(str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn(f"back in place since they were listed, so their records stay:\n"
+                      f"  {output_a}", said)
+        self.assertIn("1 record(s) forgotten", said)
+        self.assertEqual(self._left(), ["A.mkv"])
+
+    def test_one_record_is_forgotten_without_asking(self):
+        with unittest.mock.patch("builtins.input") as asked:
+            code, _ = self._forget(str(self.films["A"][0]))
+        self.assertEqual(code, 0)
+        asked.assert_not_called()
+
+    def test_overlapping_names_for_one_record_do_not_require_confirmation(self):
+        source, output = self.films["A"]
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=False), \
+                unittest.mock.patch("builtins.input") as asked:
+            code, said = self._forget(str(source), str(output), str(source))
+
+        asked.assert_not_called()
+        self.assertEqual(code, 0)
+        self.assertIn("1 record(s) forgotten", said)
+        self.assertEqual(self._left(), ["B.mkv"])
+        lines = self.ledger.forgotten_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["record"]["source"], str(source))
+
+    def test_a_looping_input_prevents_forgetting_other_inputs(self):
+        loop = self.root / "loop"
+        loop.symlink_to(loop.name)
+        with self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget("--yes", str(self.library), str(loop / "encode.mkv"))
+
+        self.assertEqual(code, 1)
+        self.assertIn("a link on the way loops", logged.output[0])
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        self.assertFalse(self.ledger.forgotten_path.exists())
+
+    def test_a_path_the_ledger_does_not_know_is_an_error(self):
+        with self.assertLogs(util.log, "ERROR"):
+            code, _ = self._forget(str(self.root / "elsewhere.mkv"))
+        self.assertEqual(code, 1)
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+
+    def test_an_encode_recorded_relative_to_where_run_ran_is_found_from_anywhere(self):
+        # Records from before outputs were kept whole: "run C.mkv" in the library.
+        source = self.library / "C.mkv"
+        source.write_bytes(b"s" * 10)
+        with contextlib.chdir(self.library):
+            self.ledger.record(Path("C.mkv"), Record(source="C.mkv", status="done",
+                                                     output="C.av1.mkv"))
+        encode = self.library / "C.av1.mkv"
+        encode.write_bytes(b"o")
+        with contextlib.chdir(self.root):
+            code, said = self._forget(str(encode))
+            self.assertEqual(code, 1)
+            self.assertIn(f"forget them:\n  {encode}", said, "placed, and found in place")
+            encode.unlink()
+            code, _ = self._forget(str(encode))
+        self.assertEqual(code, 0)
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+
+    def test_an_encode_recorded_relative_elsewhere_is_not_guessed_at(self):
+        # A relative -o, before outputs were kept whole: where `run` ran is not
+        # recorded, so the folder `forget` runs in says nothing about it.
+        source = self.library / "D.mkv"
+        source.write_bytes(b"s" * 10)
+        self.ledger.record(source, Record(source=str(source), status="done",
+                                          output="out/D.av1.mkv"))
+        (self.root / "out").mkdir()
+        (self.root / "out" / "D.av1.mkv").write_bytes(b"o")
+        with contextlib.chdir(self.root), self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget(str(self.root / "out" / "D.av1.mkv"))
+        self.assertEqual(code, 1)
+        self.assertIn("name their sources instead", logged.output[-1])
+        with contextlib.chdir(self.root):
+            code, said = self._forget("--dry-run", str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn("so not checked", said, "said in the dry run too")
+        self.assertIn("  out/D.av1.mkv", said)
+        with contextlib.chdir(self.root):
+            code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn("so not checked", said)
+        self.assertIn("  out/D.av1.mkv", said)
+        self.assertNotIn("so their records stay", said)
+
+    def test_what_is_forgotten_is_kept_aside_and_can_be_put_back(self):
+        # A confirmed forget of a folder one level too high cost a library's records
+        # for good: each now goes to state.json.forgotten first, with its estimate.
+        source = self.films["A"][0]
+        guess = Guess(str(source), 10, 5, 60.0, 30.0, "settings")
+        self.ledger.record_guess(source, guess)
+        record, key = self.ledger.get(source), state._key(source)
+        aside = self.root / "state.json.forgotten"
+        code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn(f"a copy of each is kept in {aside}", said)
+        kept = [json.loads(line) for line in aside.read_text().splitlines()]
+        self.assertEqual([(entry["key"], entry["record"], entry["estimate"]) for entry in kept],
+                         [(key, dataclasses.asdict(present(record)), dataclasses.asdict(guess))])
+        self._forget("--yes", str(self.library))      # added to, never rewritten
+        lines = aside.read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIsNone(json.loads(lines[1])["estimate"])
+        # Put back by hand, as TECHNICAL.md says: the film is done again.
+        ledger_file = self.root / "state.json"
+        raw = json.loads(ledger_file.read_text())
+        raw["records"][kept[0]["key"]] = kept[0]["record"]
+        raw["estimates"][kept[0]["key"]] = kept[0]["estimate"]
+        ledger_file.write_text(json.dumps(raw))
+        restored = Ledger(ledger_file)
+        self.assertEqual(restored.already_done(source), record)
+        self.assertEqual(restored.guess(source, "settings"), guess)
+
+    def test_nothing_is_kept_aside_when_nothing_is_forgotten(self):
+        self._forget("--dry-run", str(self.library))
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                unittest.mock.patch("builtins.input", return_value="n"):
+            self._forget(str(self.library))
+        self.assertFalse((self.root / "state.json.forgotten").exists())
+
+    def test_the_copy_is_as_private_as_the_ledger(self):
+        # The same paths and reasons: readable by others under the usual umask of
+        # 022, it showed them what the ledger (0600) does not.
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        forgotten = self.root / "state.json.forgotten"
+        self._forget(str(self.films["A"][0]))
+        self.assertEqual(stat.S_IMODE(forgotten.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.root / "state.json").stat().st_mode), 0o600)
+        forgotten.chmod(0o644)   # one written before it was made private
+        self._forget(str(self.films["B"][0]))
+        self.assertEqual(stat.S_IMODE(forgotten.stat().st_mode), 0o600)
+        self.assertEqual(len(forgotten.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_a_copy_others_can_read_and_that_is_not_ours_forgets_nothing(self):
+        # Another account's file left readable: written to all the same, the paths
+        # and reasons went where the ledger does not let them.
+        forgotten = self.root / "state.json.forgotten"
+        forgotten.write_text("")
+        forgotten.chmod(0o644)
+        refused = OSError(errno.EPERM, "Operation not permitted")
+        with unittest.mock.patch.object(state.os, "fchmod", side_effect=refused), \
+                self.assertRaisesRegex(OSError, "can be read by others"):
+            self._forget(str(self.films["A"][0]))
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        self.assertEqual(forgotten.read_text(), "")
+
+    def test_its_estimate_goes_with_it(self):
+        # An estimate of too small a saving -- the minimum raised since -- skipped
+        # the film `check` sent here to be made again, after the documented steps.
+        source, output = self.films["A"]
+        sizes = pipeline.size_key(config.Config(), make_chain())
+        self.ledger.record_guess(source, Guess(str(source), 10, 9, 60.0, 30.0, sizes))
+        other = self.films["B"][0]
+        kept = Guess(str(other), 10, 5, 60.0, 30.0, sizes)
+        self.ledger.record_guess(other, kept)
+        self._forget(str(output))
+        ledger = Ledger(self.root / "state.json")
+        self.assertIsNone(ledger.guess(source, sizes))
+        self.assertEqual(ledger.guess(other, sizes), kept)
+        cfg = config.Config()
+        cfg.paths.work_dir = str(self.root / "work")
+        cfg.output.min_saving_percent = 50.0
+        ran: list[Path] = []
+        with unittest.mock.patch.object(pipeline, "process_one",
+                                        lambda path, *_a, **_k: ran.append(path) or
+                                        Record(str(path), "done")):
+            pipeline.process_all([source], make_chain(), cfg, ledger)
+        self.assertEqual(ran, [source])
+
+    def test_a_record_changed_while_asking_is_not_forgotten(self):
+        # Asked about one record, a `run` beside it finishes the source again under
+        # the same key: confirming forgot a record nobody was shown.
+        source_a = self.films["A"][0]
+        newer = Record(source=str(source_a), status="done",
+                       output=str(self.library / "A.new.av1.mkv"))
+
+        def meanwhile(_question: str) -> str:
+            Ledger(self.root / "state.json").record(source_a, newer)
+            return "y"
+
+        with unittest.mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                unittest.mock.patch("builtins.input", side_effect=meanwhile):
+            code, said = self._forget(str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn("1 record(s) forgotten", said)
+        self.assertIn("1 changed since they were listed, so they stay", said)
+        self.assertEqual(Ledger(self.root / "state.json").get(source_a), newer)
+
+    def test_an_encode_beside_a_linked_source_is_placed_by_the_link(self):
+        # "run film.mkv" with film.mkv a link: the key names the link's target, and
+        # the encode went beside the link.
+        store = self.root / "store"
+        store.mkdir()
+        (store / "original.mkv").write_bytes(b"s" * 10)
+        link = self.library / "film.mkv"
+        link.symlink_to(store / "original.mkv")
+        with contextlib.chdir(self.library):
+            self.ledger.record(Path("film.mkv"), Record(source="film.mkv", status="done",
+                                                        output="film.av1.mkv"))
+        (self.library / "film.av1.mkv").write_bytes(b"o")
+        (store / "film.av1.mkv").write_bytes(b"another film's")
+        with contextlib.chdir(self.root):
+            code, _ = self._forget("--dry-run", str(store / "film.av1.mkv"))
+            self.assertEqual(code, 1, "not the file beside the link's target")
+            beside_link = self.library / "film.av1.mkv"
+            code, said = self._forget(str(beside_link))
+            self.assertEqual(code, 1)
+            self.assertIn(f"forget them:\n  {beside_link}", said)
+            beside_link.unlink()
+            code, _ = self._forget(str(beside_link))
+        self.assertEqual(code, 0)
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+
+    def test_a_link_that_loops_in_one_record_does_not_stop_the_rest(self):
+        # Python before 3.13 raises on a link loop while resolving; one such record
+        # stopped `forget` for every film.
+        looped = self.root / "loop" / "E.av1.mkv"
+        source = self.library / "E.mkv"
+        source.write_bytes(b"s" * 10)
+        self.ledger.record(source, Record(source=str(source), status="done",
+                                          output=str(looped)))
+        resolve = Path.resolve
+
+        def loops(path: Path, *args: Any, **kwargs: Any) -> Path:
+            if "loop" in path.parts:
+                raise RuntimeError(f"Symlink loop from {path!r}")
+            return resolve(path, *args, **kwargs)
+
+        with unittest.mock.patch.object(Path, "resolve", loops):
+            code, said = self._forget(str(self.films["A"][0]))
+            self.assertEqual((code, self._left()), (0, ["B.mkv", "E.mkv"]))
+            code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn("could not be placed", said)
+        self.assertIn(f"  {looped}", said)
+        with unittest.mock.patch.object(Path, "resolve", loops), \
+                self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget(str(looped))
+        self.assertEqual(code, 1)
+        self.assertIn("a link on the way loops", logged.output[0])
+
+    def test_real_link_loops_are_caught_on_every_python(self):
+        # From 3.13 on, a loose resolve lets a loop through instead of raising; a
+        # looping encode then went unreported, and a looping path was taken.
+        loop = self.root / "loop"
+        loop.mkdir()
+        (loop / "a").symlink_to("b")
+        (loop / "b").symlink_to("a")
+        source = self.library / "E.mkv"
+        source.write_bytes(b"s" * 10)
+        self.ledger.record(source, Record(source=str(source), status="done",
+                                          output=str(loop / "a" / "E.av1.mkv")))
+        code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn("could not be placed", said)
+        with self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget(str(loop / "a" / "F.av1.mkv"))
+        self.assertEqual(code, 1)
+        self.assertIn("a link on the way loops", logged.output[0])
+        # A deleted encode is still named by where it was.
+        self.assertIsNotNone(cli._resolved(self.root / "gone" / "G.av1.mkv"))
+
+    def test_an_old_encode_that_is_itself_a_loop_is_not_placed(self):
+        source = self.library / "S.mkv"
+        source.write_bytes(b"s" * 10)
+        with contextlib.chdir(self.library):
+            self.ledger.record(Path("S.mkv"), Record(source="S.mkv", status="done",
+                                                     output="S.av1.mkv"))
+        (self.library / "S.av1.mkv").symlink_to("S.av1.mkv")
+        code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn("could not be placed", said)
+        self.assertNotIn("so their records stay", said)
+
+    def test_half_a_line_left_before_does_not_spoil_the_next_entry(self):
+        # A write cut short (a full disk) left half a line, and the next entry was
+        # written onto its end: unreadable, though its record was forgotten.
+        aside = self.root / "state.json.forgotten"
+        aside.write_text('{"forgotten_at": "2026-', encoding="utf-8")
+        self._forget(str(self.films["A"][0]))
+        lines = aside.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], '{"forgotten_at": "2026-')
+        self.assertEqual(json.loads(lines[1])["record"]["source"], str(self.films["A"][0]))
+
+    def test_the_copy_is_on_the_disk_before_the_record_goes(self):
+        flushed: list[Path] = []
+        with unittest.mock.patch.object(state, "flush", side_effect=flushed.append):
+            self._forget(str(self.films["A"][0]))
+        self.assertEqual(flushed, [self.root])
+        with unittest.mock.patch.object(state, "flush", side_effect=OSError("no sync")), \
+                self.assertRaisesRegex(OSError, "no sync"):
+            self._forget(str(self.films["B"][0]))
+        self.assertEqual(self._left(), ["B.mkv"], "not on the disk, not forgotten")
+
+    def test_a_disk_error_syncing_the_folder_forgets_nothing(self):
+        # util.flush let any error pass for a folder, the disk's own (EIO) with
+        # those of filesystems that cannot sync one: records went unsynced.
+        fsync = os.fsync
+
+        def folder_fails(code: int):
+            def sync(fd: int) -> None:
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError(code, os.strerror(code))
+                fsync(fd)
+            return sync
+
+        with unittest.mock.patch.object(util.os, "fsync", folder_fails(errno.EIO)), \
+                self.assertRaises(OSError):
+            self._forget(str(self.films["A"][0]))
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        with unittest.mock.patch.object(util.os, "fsync", folder_fails(errno.EINVAL)):
+            code, _ = self._forget(str(self.films["A"][0]))
+        self.assertEqual((code, self._left()), (0, ["B.mkv"]), "a folder it cannot sync")
+
+    def test_a_full_disk_syncing_the_archive_preserves_the_record_and_estimate(self):
+        source, _ = self.films["A"]
+        guess = Guess(str(source), 10, 8, 60.0, 30.0, "settings")
+        self.ledger.record_guess(source, guess)
+        before = self.ledger.path.read_bytes()
+        failure = OSError(errno.ENOSPC, "archive is out of space")
+        with unittest.mock.patch.object(state.os, "fsync", side_effect=failure), \
+                self.assertRaises(OSError) as raised:
+            self._forget(str(source))
+
+        self.assertEqual(raised.exception.errno, errno.ENOSPC)
+        self.assertEqual(self.ledger.path.read_bytes(), before)
+        self.assertEqual(Ledger(self.ledger.path).guess(source, "settings"), guess)
+
+    def test_a_folder_says_what_it_could_not_check(self):
+        # Encodes recorded relative to where `run` ran cannot be found in a folder:
+        # a success for the rest must not read as one for all of it.
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        source = elsewhere / "E.mkv"
+        source.write_bytes(b"s" * 10)
+        self.ledger.record(source, Record(source=str(source), status="done",
+                                          output="encodes/E.av1.mkv"))
+        gap = "1 other encode(s) could not be placed"
+        code, said = self._forget("--dry-run", str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn(gap, said, "a dry run hid what the real one would say")
+        code, said = self._forget("--yes", str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn("2 record(s) forgotten", said)
+        self.assertIn(gap, said)
+        code, said = self._forget(str(source))
+        self.assertNotIn("other encode(s)", said)
+
+
 class TestRegrain(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -6474,6 +7111,25 @@ class TestRegrain(unittest.TestCase):
                 source=f"/lib/{name}.mkv", status="done", output=str(self.out / f"{name}.av1.mkv")))
         self.ledger.record(Path("/lib/C.mkv"), Record(source="/lib/C.mkv", status="failed"))
 
+    def test_an_encode_deleted_meanwhile_is_not_brought_back(self):
+        # Deleted to be made again from its source, and forgotten, while the new
+        # version was copied back: put in its place, it came back unrecorded.
+        with tempfile.TemporaryDirectory() as tmp:
+            new, output = Path(tmp) / "new.mkv", Path(tmp) / "Film.av1.mkv"
+            new.write_bytes(b"the new film")
+            output.write_bytes(b"old")
+            real = shutil.copyfile
+
+            def deleted_while_copying(src, dst):
+                output.unlink()
+                return real(src, dst)
+
+            with unittest.mock.patch.object(regrain.shutil, "copyfile",
+                                            deleted_while_copying), \
+                    self.assertRaisesRegex(FileNotFoundError, "deleted while"):
+                regrain.put_back(new, output)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["new.mkv"])
+
     def test_folders_and_files_name_finished_films(self):
         found, strangers = regrain.targets([self.out], self.ledger)
         self.assertEqual([t.output.name for t in found], ["A.av1.mkv", "B.av1.mkv"])
@@ -6485,6 +7141,54 @@ class TestRegrain(unittest.TestCase):
     def test_no_inputs_means_every_finished_film(self):
         found, _ = regrain.targets([], self.ledger)
         self.assertEqual(len(found), 2)
+
+    def test_a_target_knows_where_the_ledger_files_it(self):
+        found, _ = regrain.targets([self.out], self.ledger)
+        for target in found:
+            self.assertIs(self.ledger.records[target.key].output, target.record.output)
+
+    def test_a_source_changed_since_its_encode_is_left(self):
+        # A new release under the old name: its grain is another film's, and the
+        # regrain was filed under it, which `run` then took as done.
+        source = self.root / "D.mkv"
+        source.write_bytes(b"a new release")
+        output = self.out / "D.av1.mkv"
+        output.write_bytes(b"x")
+        record = Record(source=str(source), status="done", output=str(output),
+                        source_bytes=len(b"the old one"))
+        target = regrain.Target(output, record, "the key")
+        with unittest.mock.patch.object(regrain, "holding") as held:
+            outcome = regrain.regrain_one(target, make_chain(), self.cfg, self.ledger)
+        self.assertRegex(outcome, r"^skipped: its source has changed since it was encoded")
+        held.assert_not_called()
+        self.assertEqual(regrain.source_changed(replace(target, record=replace(
+            record, source_bytes=len(b"a new release")))), "")
+        self.assertEqual(regrain.source_changed(replace(target, record=replace(
+            record, source_bytes=0))), "", "a record that never knew the size")
+
+    def test_the_dry_run_distinguishes_a_changed_source_from_a_missing_one(self):
+        expected = {"changed": "SOURCE CHANGED", "missing": "SOURCE GONE", "same": "ok"}
+        for name in expected:
+            source = self.root / f"{name}.mkv"
+            output = self.out / f"{name}.av1.mkv"
+            source.write_bytes(b"original")
+            output.write_bytes(b"encode")
+            self.ledger.record(source, Record(str(source), "done", output=str(output),
+                                              source_bytes=source.stat().st_size))
+        (self.root / "changed.mkv").write_bytes(b"replacement")
+        (self.root / "missing.mkv").unlink()
+        before = self.ledger.path.read_bytes()
+
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = regrain.main(self.cfg, make_chain(), [self.out], dry_run=True, force=True)
+
+        self.assertEqual(code, 0)
+        for name, label in expected.items():
+            source = self.root / f"{name}.mkv"
+            self.assertIn(f"source: {source} [{label}]", said.getvalue())
+            self.assertEqual((self.out / f"{name}.av1.mkv").read_bytes(), b"encode")
+        self.assertEqual(self.ledger.path.read_bytes(), before)
 
     def test_it_refuses_to_run_beside_a_run(self):
         with pipeline.only_run(self.cfg), \
@@ -6749,7 +7453,7 @@ class TestSceneCuts(unittest.TestCase):
             cfg = config.Config()
             cfg.paths.work_dir = str(Path(tmp) / "work")
             target = regrain.Target(output, Record(source=str(source), status="done",
-                                                   output=str(output)))
+                                                   output=str(output)), str(source))
             current = cuts.attachment_text([0, 9], 20, pipeline.grain_method(cfg, chain))
             with unittest.mock.patch.object(regrain, "kept_text", return_value=current), \
                     unittest.mock.patch.object(regrain, "probe") as probed:
@@ -6836,7 +7540,7 @@ class TestStagedRegrain(unittest.TestCase):
             tracks=found, find_scenes=[0, 5], video_details=([], ""), check=None)
         defaults.update(patches)
         target = regrain.Target(self.output, Record(source=str(self.source), status="done",
-                                                    output=str(self.output)))
+                                                    output=str(self.output)), str(self.source))
         grain = patches.pop("film_grain", (work / "grainy.mkv", work / "grain.tbl"))
         defaults.pop("film_grain", None)
         with contextlib.ExitStack() as stack:
@@ -6853,11 +7557,25 @@ class TestStagedRegrain(unittest.TestCase):
             self.film_grain = stack.enter_context(unittest.mock.patch.object(
                 pipeline, "film_grain", **how))
             stack.enter_context(unittest.mock.patch.object(cuts, "attach", return_value=True))
-            regrain.regrain_one(target, make_chain(), self.cfg, unittest.mock.Mock())
+            self.ledger = unittest.mock.Mock()
+            regrain.regrain_one(target, make_chain(), self.cfg, self.ledger)
         return commands
 
     def _library(self) -> list[str]:
         return sorted(p.name for p in self.library.iterdir())
+
+    def test_the_new_size_goes_into_the_record_the_film_was_filed_under(self):
+        self._regrain()
+        self.ledger.record.assert_not_called()
+        key, change = self.ledger.change.call_args.args
+        self.assertEqual(key, str(self.source))
+        old = Record(source=str(self.source), status="done", output=str(self.output),
+                     source_bytes=10, output_bytes=1)
+        self.assertEqual(change(old), replace(old, output_bytes=len(b"the new film")))
+        # Forgotten meanwhile, and the source encoded again to another file under
+        # the same key: that encode's size stays its own.
+        newer = replace(old, output=str(self.output.with_name("Film (2).av1.mkv")))
+        self.assertEqual(change(newer), newer)
 
     def test_the_film_is_read_once_and_the_new_one_written_back(self):
         commands = self._regrain()

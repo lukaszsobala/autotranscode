@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import functools
 import hashlib
@@ -210,17 +211,25 @@ def run(
     return result
 
 
+# What a filesystem answers when it cannot sync a folder at all, as some network
+# and FUSE ones cannot: not a failure of the disk, and no reason to fail.
+CANNOT_SYNC_FOLDER = frozenset({errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP,
+                                errno.EBADF, errno.EACCES, errno.EPERM, errno.EISDIR})
+
+
 def flush(path: Path) -> None:
-    """Wait until `path`, a file or a folder's entries, is on the disk. Some network
-    and FUSE filesystems cannot say for a folder, which is no reason to fail."""
+    """Wait until `path`, a file or a folder's entries, is on the disk. A folder on a
+    filesystem that cannot sync one (CANNOT_SYNC_FOLDER) is let be, its entries as
+    durable as that filesystem makes them; any other error, such as the disk's own
+    (EIO), is raised for folders as for files."""
     try:
         handle = os.open(path, os.O_RDONLY)
         try:
             os.fsync(handle)
         finally:
             os.close(handle)
-    except OSError:
-        if not path.is_dir():
+    except OSError as exc:
+        if exc.errno not in CANNOT_SYNC_FOLDER or not path.is_dir():
             raise
 
 

@@ -40,12 +40,12 @@ import os
 import shutil
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import pipeline, regrain
 from .config import Config
-from .state import Ledger, Record
+from .state import Ledger, Record, sized
 from .tools import Toolchain
 from .util import (
     Busy,
@@ -387,7 +387,7 @@ def settle(path: Path, ledger: Ledger, state: str) -> None:
     try:
         for key, record in _records(path, ledger):
             if record.output_bytes != size:
-                ledger.change(key, lambda kept: replace(kept, output_bytes=size))
+                ledger.change(key, sized(path))
     except OSError as exc:
         raise LedgerNotUpdated(f"{state}, but its size could not be written to the "
                                f"ledger: {exc}") from exc
@@ -468,6 +468,7 @@ def _fix(path: Path, chain: Toolchain, cfg: Config, ledger: Ledger) -> Verdict:
             return Verdict("skipped: the file changed while it was being fixed")
         if part.parent == path.parent:
             flush(part)
+            regrain.still_there(path)
             os.replace(part, path)
         else:
             # Not regrain's own ".regrain.part", which a regrain may be writing.
@@ -552,6 +553,6 @@ def main(cfg: Config, chain: Toolchain, inputs: list[Path], *, fix: bool = False
     if counts["to fix"]:
         log.info("run `autotranscode check --fix` to put right the sound of those to fix")
     if damaged:
-        log.info("to make a damaged one again from its source: delete it, then "
-                 "`autotranscode run` the source")
+        log.info("to make a damaged one again from its source: delete it, "
+                 "`autotranscode forget` it, then `autotranscode run` the source")
     return 1 if failures or damaged or counts["to fix"] else 0

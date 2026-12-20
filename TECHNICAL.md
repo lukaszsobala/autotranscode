@@ -412,6 +412,22 @@ picture. The aim is to put back exactly that in every plane, so the targets are:
 - **σ by brightness, dark to bright**: the source's own shape. Film grain is
   strongest in the midtones and weaker in shadows and highlights.
 
+### How the grain is made
+
+In brief, before the detail below:
+
+![How the grain is made: split the video into scenes; for each scene encode, estimate, measure, draw and correct; then write the grain, for the player to draw](docs/grain-pipeline.svg)
+
+| Step | Why it is there |
+|---|---|
+| **1. Split** | Grain changes from shot to shot: another light, another camera. Each scene gets grain of its own, and a cut never mixes two. It also lets scenes be encoded and estimated in parallel. |
+| **2. Encode** | Grain is random, so it hardly compresses: keeping it would take most of the file. Grainy videos are also smoothed a little first, which saves more. |
+| **3. Estimate** | Film grain is stronger at some brightnesses than at others, so it is estimated all the way through each scene, not once from a sample. The scene's frames then share one curve of strength by brightness: the estimate can swing from moment to moment where the source is starved of bits, and the grain would flicker. |
+| **4. Measure** | The estimate sees only the source. Comparing the source with the encode, in flat areas where grain is not mistaken for detail, shows how much is really missing and how soft it was. An encode that lost no grain gets none. |
+| **5. Draw** | Players build a frame's grain from one small pattern, and a poor pattern shows as swirls or a grid. autotranscode uses the kind of AV1 grain that repeats least, and gives every frame a new pattern from the best 256 of the 65,536 that AV1 has. |
+| **6. Correct** | Even a good estimate is off, and differently in every scene. The drawn grain is measured the same way as the lost grain, and its strength is corrected: at each brightness for the picture's light and dark, and as a whole for its colour. |
+| **7. Write** | The grain is a few numbers in each frame's header, so it adds very little to the file. The picture is not touched, so `regrain` can give a finished video better grain later, in a fraction of the encode's time. |
+
 ### The whole-video estimate
 
 With the default `grain.estimator = "svtfg"`, grain is made after the encode, on
@@ -1183,6 +1199,19 @@ check that the width is a multiple of 8.
 
 ## Toolchain choices
 
+### The tools
+
+autotranscode decides what to encode and how, and drives these:
+
+| Tool | What it does here |
+|---|---|
+| [SVT-AV1](https://github.com/AOMediaCodec/SVT-AV1) | Encodes |
+| [Av1an](https://github.com/rust-av/Av1an) | Finds the scenes and encodes them in parallel |
+| [SvtFgEssential](https://github.com/nekotrix/SVT-AV1-Essential) | Estimates the source's grain, frame by frame |
+| [grav1synth](https://github.com/rust-av/grav1synth) | Writes the grain into the finished AV1 stream |
+| [av-scenechange](https://github.com/rust-av/av-scenechange) | Finds the scenes for `regrain` |
+| [jellyfin-ffmpeg](https://github.com/jellyfin/jellyfin-ffmpeg) | Reads, decodes and muxes |
+
 ### Installing the tools
 
 `scripts/bootstrap.sh` installs everything, or only the stages named
@@ -1422,7 +1451,7 @@ Every child process autotranscode starts gets a locale verified to exist, and
 
 | | |
 |---|---|
-| `Ctrl-C`, `kill <pid>`, a closed SSH session | Stop and checkpoint (exit code 130). Run the same command again to resume. |
+| `Ctrl-C`, `kill <pid>`, a closed SSH session | Stop and checkpoint (exit code 130). Run the same command again to resume. Started with `nohup`, a run carries on after the session closes. |
 | `Ctrl-C` twice | Give up on a tool that is slow to stop. Finished chunks are still kept. |
 | `kill -STOP` / `-CONT` on Av1an's process group | Pause in place without losing anything (`ps -o pgid= -C av1an`). |
 | Power cut | As Ctrl-C, less the chunk in flight. |
@@ -1468,7 +1497,25 @@ What a stop keeps:
   this run would write counts without opening the source (encoded by another
   machine, or in Docker), and outputs the ledger records are left out of the
   queue. A `state.json` that cannot be read is moved to `state.json.unreadable`
-  before the next save, not overwritten.
+  before the next save, not overwritten. A finished file stays finished when its
+  encode is moved or deleted, so that a moved one is not made again.
+- **Forgetting.** `forget` drops a record so that `run` encodes the source again,
+  once its encode is gone. While the encode is in place its record stays: it is
+  what keeps `run` from taking the encode for a new film (with AV1 sources and
+  `replace_source` on, encoding it again and deleting it). Each record dropped,
+  with its estimate, is first appended to `state.json.forgotten`, one JSON object
+  a line; a line that is not JSON is a write cut short. Like `state.json`, the
+  file is readable by its owner only, and a `forget` that cannot make it so
+  forgets nothing. To put a record back:
+  1. Stop everything that writes the ledger: `run`, `estimate`, `regrain`,
+     `check --fix` and `forget`. An edit by hand takes no lock, and theirs would
+     undo it.
+  2. Take the last line with the record's `"key"`. An earlier one holds an older
+     record, or is from a `forget` that stopped before dropping it.
+  3. Copy its `"record"` into `state.json`'s `"records"`, and its `"estimate"`,
+     if any, into `"estimates"`, each under that key and only if nothing is
+     there now. What is there is the same record, from a `forget` that stopped
+     early, or a newer one, which the copy would undo.
 - **One `run` per work directory.** A second `run` would start on the video the
   first is encoding, share its chunks, staged copy and output, and delete the
   staged source under it. So `run` holds an `flock` on `run.lock` and stops at
@@ -1527,6 +1574,35 @@ write leaves a file it refuses to parse, and the video restarts from zero. The
 window is a fraction of a millisecond per chunk and the cost one video, so this
 is worth knowing rather than engineering around. A UPS closes it.
 
+### Moving a library
+
+autotranscode does not move files, and nothing in it follows a move: the ledger
+knows each source by its full path (and size), and each encode by where it was
+written. What a move by hand, a new mount point or a new folder name does:
+
+- **`run` does not encode a moved film again** if its encode moved with it: an
+  output already where this run would write one counts as finished. With
+  `output.directory`, encodes that stayed where they were still count, as long as
+  the library is named by its new root, since the output folder mirrors the
+  folders below it.
+- **`regrain` no longer finds moved encodes.** It finds a film's source through
+  the ledger's record of where its encode was written, so a moved one reads as
+  not autotranscode's.
+- **`check` cannot compare a moved encode with its source**, which it finds the
+  same way: damage is reported without saying whether the source has it too.
+  Name the folders the encodes are in now; `check` with no folders lists only
+  those still where they were written.
+- **Work under way starts again.** A film's work directory is named after its
+  source's full path, so a half-encoded film starts afresh, and `clean` takes its
+  old work directory for that of a source gone (or, with the old folder missing
+  or empty, of a disk not mounted, and keeps it: `clean --all` removes it).
+- **Encodes moved in beside their sources are found with them** on the next run,
+  probed, and recorded as skipped for being AV1 already. Harmless, if untidy.
+
+So finish or stop what is under way before a move, and keep the encodes beside
+their sources (or in the same place under `output.directory`). Moving the
+encodes, not the sources, costs only `regrain` and `check`'s comparison for them.
+
 ## Docker
 
 Containers need a Linux kernel, so on a Mac every Docker runtime runs a Linux VM,
@@ -1539,6 +1615,18 @@ ordinary process, not a VM, and encodes at native speed.
 On an RK3588, `compose.rk3588.yaml` passes the video engine through and mounts
 the device tree, which Docker otherwise hides, so that
 `machine.profile = "auto"` finds `rk3588`.
+
+### Building the image yourself
+
+Remove the `#` from the `COMPOSE_FILE` line in `.env` that ends in
+`compose.build.yaml` for your machine, and run `docker compose build` in place of
+`docker compose pull`, again after each `git pull`. It can take tens of minutes.
+The image is then `autotranscode:local`, which Compose never replaces with Docker
+Hub's.
+
+An `.env` copied before 0.4.7 has no such line, and `git pull` does not change it:
+copy the line from `.env.example` into your `.env` and leave the rest as it is.
+Without it, `docker compose build` builds nothing.
 
 ### The images on Docker Hub
 

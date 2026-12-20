@@ -30,6 +30,7 @@ while the other works.
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import json
 import os
 import shutil
@@ -40,7 +41,7 @@ from pathlib import Path
 from . import cuts, grain, pipeline, progress, scenegrain, scenes
 from .config import Config
 from .probe import MediaInfo, probe
-from .state import Ledger, Record
+from .state import Ledger, Record, sized
 from .tools import Toolchain
 from .util import (
     Busy,
@@ -81,6 +82,10 @@ SCENES = "regrain-scenes.json"
 class Target:
     output: Path
     record: Record
+    # Where the ledger files `record`: the source's path and size when it was
+    # encoded. The source may have changed since, and a key made from it now would
+    # file the regrain under the new file, which `run` then took as done.
+    key: str
 
     @property
     def source(self) -> Path:
@@ -90,12 +95,12 @@ class Target:
 def targets(inputs: list[Path], ledger: Ledger) -> tuple[list[Target], list[Path]]:
     """The finished films among `inputs` (files or folders of outputs; none means
     every finished film), and the inputs that are not autotranscode outputs."""
-    done = {}
-    for record in ledger.records.values():
+    done: dict[Path, tuple[Record, str]] = {}
+    for key, record in ledger.records.items():
         if record.status == "done" and record.output:
-            done[Path(record.output).resolve()] = record
+            done[Path(record.output).resolve()] = record, key
     if not inputs:
-        return [Target(path, record) for path, record in done.items()], []
+        return [Target(path, *filed) for path, filed in done.items()], []
     found: dict[Path, Target] = {}
     strangers: list[Path] = []
     for item in inputs:
@@ -105,9 +110,9 @@ def targets(inputs: list[Path], ledger: Ledger) -> tuple[list[Target], list[Path
             if not inside:
                 strangers.append(item)
             for path in inside:
-                found[path] = Target(path, done[path])
+                found[path] = Target(path, *done[path])
         elif item in done:
-            found[item] = Target(item, done[item])
+            found[item] = Target(item, *done[item])
         else:
             strangers.append(item)
     return sorted(found.values(), key=lambda target: str(target.output)), strangers
@@ -403,6 +408,16 @@ def notes(text: str | None, work: Path) -> dict[str, object]:
     return kept
 
 
+def still_there(output: Path) -> None:
+    """Raise FileNotFoundError when `output` was deleted while its new version was
+    made: put in its place, the new one would bring back an encode that was
+    deleted, and maybe forgotten, to be made again from its source."""
+    if not output.exists():
+        raise FileNotFoundError(errno.ENOENT, "deleted while it was being written "
+                                "again, so the new version is not put in its place",
+                                str(output))
+
+
 def put_back(new: Path, output: Path, suffix: str = PART_SUFFIX) -> None:
     """Write the new video `new` over `output`: copied beside it, to `output` +
     `suffix`, then renamed, so `output` is the old video or the new one, never half
@@ -415,6 +430,7 @@ def put_back(new: Path, output: Path, suffix: str = PART_SUFFIX) -> None:
         if part.stat().st_size != size:
             raise OSError(f"{part}: {part.stat().st_size} bytes written of {size}")
         flush(part)
+        still_there(output)   # the copy can take minutes
         os.replace(part, output)
     except BaseException:
         part.unlink(missing_ok=True)
@@ -447,11 +463,29 @@ def regrain_one(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
         return "skipped: the output is gone"
     if not source.is_file():
         return f"skipped: its source is gone ({source})"
+    if changed := source_changed(target):
+        return f"skipped: {changed}"
     try:
         with holding(output):
             return _regrain(target, chain, cfg, ledger, force)
     except Busy as exc:
         return f"skipped: {exc}"
+
+
+def source_changed(target: Target) -> str:
+    """Why the source is not the file the film was encoded from, or "": it is another
+    size. Its grain would be another film's -- a new release under the old name --
+    and its frames may not even match the encode's. Its size is what the ledger
+    knows a file by, so it is what `run` looks at too."""
+    was = target.record.source_bytes
+    try:
+        now = target.source.stat().st_size
+    except OSError:
+        return ""
+    if was and now != was:
+        return (f"its source has changed since it was encoded ({human_size(was)} then, "
+                f"{human_size(now)} now)")
+    return ""
 
 
 def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
@@ -504,6 +538,7 @@ def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
             check(chain, output, part, old_video=video)
             if part.parent == output.parent:
                 flush(part)
+                still_there(output)
                 os.replace(part, output)
             else:
                 put_back(part, output)
@@ -519,8 +554,7 @@ def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
         raise
     finally:
         running.unlink(missing_ok=True)
-    size = output.stat().st_size
-    ledger.record(source, replace(target.record, output_bytes=size))
+    ledger.change(target.key, sized(output))
     pipeline._cleanup(work, cfg, table)
     return "regrained" if table is not None else "no grain to put back; grain removed"
 
@@ -542,7 +576,8 @@ def main(cfg: Config, chain: Toolchain, inputs: list[Path], *, dry_run: bool = F
         return 1
     if dry_run:
         for target in found:
-            state = "ok" if target.source.is_file() else "SOURCE GONE"
+            state = ("SOURCE GONE" if not target.source.is_file()
+                     else "SOURCE CHANGED" if source_changed(target) else "ok")
             if not force and done_already(chain, cfg, target.output):
                 state += "; its grain is current, left as it is"
             print(f"{target.output}\n    source: {target.source} [{state}]")
