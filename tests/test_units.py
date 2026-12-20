@@ -518,6 +518,22 @@ class TestDiscovery(unittest.TestCase):
 
 
 class TestLedger(unittest.TestCase):
+    def test_a_size_is_read_when_the_record_is_changed_not_before(self):
+        # Read before the ledger's lock, it could be an old encode's: deleted, its
+        # record forgotten and its source encoded again to the same path meanwhile.
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "Film.av1.mkv"
+            video.write_bytes(b"old")
+            change = state.sized(video)
+            kept = Record(str(Path(tmp) / "Film.mkv"), "done", output=str(video),
+                          output_bytes=1)
+            video.write_bytes(b"the new one")
+            self.assertEqual(change(kept).output_bytes, len(b"the new one"))
+            elsewhere = replace(kept, output=str(Path(tmp) / "other.av1.mkv"))
+            self.assertEqual(change(elsewhere), elsewhere, "another encode's record")
+            video.unlink()
+            self.assertEqual(change(kept), kept, "an encode deleted meanwhile")
+
     def test_a_newer_versions_field_does_not_lose_the_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state.json"
@@ -6616,8 +6632,9 @@ class TestForget(unittest.TestCase):
         for name in ("A", "B"):
             source = self.library / f"{name}.mkv"
             source.write_bytes(b"s" * 10)
+            # Deleted already, as a film to be made again is before it is forgotten:
+            # the tests that want one in place write it.
             output = self.library / f"{name}.av1.mkv"
-            output.write_bytes(b"o")
             self.ledger.record(source, Record(source=str(source), status="done",
                                               output=str(output)))
             self.films[name] = source, output
@@ -6635,11 +6652,10 @@ class TestForget(unittest.TestCase):
 
     def test_a_deleted_encode_is_forgotten_and_its_source_encoded_again(self):
         source, output = self.films["A"]
-        output.unlink()
         code, said = self._forget(str(output))
         self.assertEqual(code, 0)
         self.assertIn("1 record(s) forgotten", said)
-        self.assertNotIn("delete these first", said)
+        self.assertNotIn("so their records stay", said)
         self.assertEqual(self._left(), ["B.mkv"])
         ledger = Ledger(self.root / "state.json")
         cfg = config.Config()
@@ -6655,11 +6671,24 @@ class TestForget(unittest.TestCase):
         self.assertEqual(self._forget(str(self.films["B"][0]))[0], 0)
         self.assertEqual(self._left(), ["A.mkv"])
 
-    def test_an_encode_still_in_place_is_pointed_out(self):
-        code, said = self._forget(str(self.films["A"][0]))
-        self.assertEqual(code, 0)
-        self.assertIn(f"delete these first to encode them again:\n  {self.films['A'][1]}",
-                      said)
+    def test_an_encode_still_in_place_keeps_its_record(self):
+        # Its record is what keeps `run` from taking the encode for a new film: with
+        # AV1 sources allowed and replace_source on, encoding it and deleting it.
+        source, output = self.films["A"]
+        output.write_bytes(b"o")
+        code, said = self._forget(str(source))
+        self.assertEqual(code, 1)
+        self.assertIn(f"still in place, so their records stay; delete them first, then "
+                      f"forget them:\n  {output}", said)
+        self.assertIn("nothing forgotten", said)
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        self.assertFalse(self.ledger.forgotten_path.exists())
+        # Among others, the rest go.
+        code, said = self._forget("--yes", str(self.library))
+        self.assertEqual((code, self._left()), (0, ["A.mkv"]))
+        self.assertIn("1 record(s) forgotten", said)
+        ledger = Ledger(self.root / "state.json")
+        self.assertEqual(pipeline.leave_out_outputs([output, source], ledger), ([source], 1))
 
     def test_a_folder_names_everything_in_it_and_a_dry_run_forgets_nothing(self):
         code, said = self._forget("--dry-run", str(self.library))
@@ -6730,13 +6759,16 @@ class TestForget(unittest.TestCase):
         with contextlib.chdir(self.library):
             self.ledger.record(Path("C.mkv"), Record(source="C.mkv", status="done",
                                                      output="C.av1.mkv"))
-        (self.library / "C.av1.mkv").write_bytes(b"o")
+        encode = self.library / "C.av1.mkv"
+        encode.write_bytes(b"o")
         with contextlib.chdir(self.root):
-            code, said = self._forget(str(self.library / "C.av1.mkv"))
+            code, said = self._forget(str(encode))
+            self.assertEqual(code, 1)
+            self.assertIn(f"forget them:\n  {encode}", said, "placed, and found in place")
+            encode.unlink()
+            code, _ = self._forget(str(encode))
         self.assertEqual(code, 0)
         self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
-        self.assertIn(f"delete these first to encode them again:\n  {self.library / 'C.av1.mkv'}",
-                      said)
 
     def test_an_encode_recorded_relative_elsewhere_is_not_guessed_at(self):
         # A relative -o, before outputs were kept whole: where `run` ran is not
@@ -6756,7 +6788,7 @@ class TestForget(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("so not checked", said)
         self.assertIn("  out/D.av1.mkv", said)
-        self.assertNotIn("delete these first", said)
+        self.assertNotIn("so their records stay", said)
 
     def test_what_is_forgotten_is_kept_aside_and_can_be_put_back(self):
         # A confirmed forget of a folder one level too high cost a library's records
@@ -6807,6 +6839,19 @@ class TestForget(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(forgotten.stat().st_mode), 0o600)
         self.assertEqual(len(forgotten.read_text(encoding="utf-8").splitlines()), 2)
 
+    def test_a_copy_others_can_read_and_that_is_not_ours_forgets_nothing(self):
+        # Another account's file left readable: written to all the same, the paths
+        # and reasons went where the ledger does not let them.
+        forgotten = self.root / "state.json.forgotten"
+        forgotten.write_text("")
+        forgotten.chmod(0o644)
+        refused = OSError(errno.EPERM, "Operation not permitted")
+        with unittest.mock.patch.object(state.os, "fchmod", side_effect=refused), \
+                self.assertRaisesRegex(OSError, "can be read by others"):
+            self._forget(str(self.films["A"][0]))
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        self.assertEqual(forgotten.read_text(), "")
+
     def test_its_estimate_goes_with_it(self):
         # An estimate of too small a saving -- the minimum raised since -- skipped
         # the film `check` sent here to be made again, after the documented steps.
@@ -6816,7 +6861,6 @@ class TestForget(unittest.TestCase):
         other = self.films["B"][0]
         kept = Guess(str(other), 10, 5, 60.0, 30.0, sizes)
         self.ledger.record_guess(other, kept)
-        output.unlink()
         self._forget(str(output))
         ledger = Ledger(self.root / "state.json")
         self.assertIsNone(ledger.guess(source, sizes))
@@ -6849,11 +6893,6 @@ class TestForget(unittest.TestCase):
         self.assertIn("1 record(s) forgotten", said)
         self.assertIn("1 changed since they were listed, so they stay", said)
         self.assertEqual(Ledger(self.root / "state.json").get(source_a), newer)
-        # Only B's encode is to be deleted: A's record stays, and deleting the encode
-        # it was shown with would not get A made again.
-        advice = said.split("delete these first to encode them again:")[1]
-        self.assertIn(str(self.films["B"][1]), advice)
-        self.assertNotIn(str(self.films["A"][1]), advice)
 
     def test_an_encode_beside_a_linked_source_is_placed_by_the_link(self):
         # "run film.mkv" with film.mkv a link: the key names the link's target, and
@@ -6871,10 +6910,13 @@ class TestForget(unittest.TestCase):
         with contextlib.chdir(self.root):
             code, _ = self._forget("--dry-run", str(store / "film.av1.mkv"))
             self.assertEqual(code, 1, "not the file beside the link's target")
-            code, said = self._forget(str(self.library / "film.av1.mkv"))
+            beside_link = self.library / "film.av1.mkv"
+            code, said = self._forget(str(beside_link))
+            self.assertEqual(code, 1)
+            self.assertIn(f"forget them:\n  {beside_link}", said)
+            beside_link.unlink()
+            code, _ = self._forget(str(beside_link))
         self.assertEqual(code, 0)
-        beside_link = self.library / "film.av1.mkv"
-        self.assertIn(f"delete these first to encode them again:\n  {beside_link}", said)
         self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
 
     def test_a_link_that_loops_in_one_record_does_not_stop_the_rest(self):
@@ -6936,7 +6978,7 @@ class TestForget(unittest.TestCase):
         code, said = self._forget(str(source))
         self.assertEqual(code, 0)
         self.assertIn("could not be placed", said)
-        self.assertNotIn("delete these first", said)
+        self.assertNotIn("so their records stay", said)
 
     def test_half_a_line_left_before_does_not_spoil_the_next_entry(self):
         # A write cut short (a full disk) left half a line, and the next entry was

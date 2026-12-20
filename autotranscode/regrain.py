@@ -40,7 +40,7 @@ from pathlib import Path
 from . import cuts, grain, pipeline, progress, scenegrain, scenes
 from .config import Config
 from .probe import MediaInfo, probe
-from .state import Ledger, Record
+from .state import Ledger, Record, sized
 from .tools import Toolchain
 from .util import (
     Busy,
@@ -541,14 +541,7 @@ def _regrain(target: Target, chain: Toolchain, cfg: Config, ledger: Ledger,
         raise
     finally:
         running.unlink(missing_ok=True)
-    size = output.stat().st_size
-
-    # As in check.settle: forgotten since and encoded again, the key is another's.
-    def resize(kept: Record) -> Record:
-        ours = kept.output and Path(kept.output).resolve() == output.resolve()
-        return replace(kept, output_bytes=size) if ours else kept
-
-    ledger.change(target.key, resize)
+    ledger.change(target.key, sized(output))
     pipeline._cleanup(work, cfg, table)
     return "regrained" if table is not None else "no grain to put back; grain removed"
 

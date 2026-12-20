@@ -410,6 +410,21 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
         print(f"{unplaced} other encode(s) could not be placed (recorded relative to the "
               "folder `run` ran in, or through a link that loops), so a folder could not "
               "be checked against them; name their sources to forget them")
+    # An encode still in place stays known: its record is what keeps `run` from taking
+    # it for a new film (leave_out_outputs) and, with AV1 sources and replace_source,
+    # encoding it again and deleting it. Forgotten, it gained nothing either: `run`
+    # leaves a source alone while its encode is where it would write it.
+    in_place = {key: output for key in found
+                if (output := placed.get(key)) is not None and output.exists()}
+    if in_place:
+        print("these encodes are still in place, so their records stay; delete them "
+              "first, then forget them:")
+        for output in sorted(set(in_place.values())):
+            print(f"  {output}")
+        found = {key: record for key, record in found.items() if key not in in_place}
+        if not found:
+            print("nothing forgotten")
+            return 1
     if args.dry_run:
         print(f"{len(found)} record(s); nothing forgotten (dry run)")
         return 0
@@ -422,7 +437,7 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
                       "them all, or --dry-run to list them", len(found))
             return 1
         answer = input(f"Forget these {len(found)} records? `run` then encodes each "
-                       "of them again once its encode is gone. [y/N] ")
+                       "of them again. [y/N] ")
         if answer.strip().lower() not in {"y", "yes"}:
             print("nothing forgotten")
             return 1
@@ -435,21 +450,12 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
     if forgotten < len(found):
         print(f"{len(found) - forgotten} changed since they were listed, so they stay; "
               "run `forget` again to see them as they are now")
-    # Only those that went: a record kept as changed still marks its film done, and
-    # deleting the encode it named would not get that film made again.
     outputs = {key: placed.get(key) for key in dropped if found[key].output}
-    kept = sorted({str(output) for output in outputs.values()
-                   if output is not None and output.exists()})
-    if kept:
-        print("`run` still leaves a source alone while its encode is in place; delete "
-              "these first to encode them again:")
-        for output in kept:
-            print(f"  {output}")
     if unchecked := sorted(found[key].output for key, output in outputs.items()
                            if output is None):
         print("could not be placed (recorded relative to the folder `run` ran in, or "
-              "through a link that loops), so not checked; `run` leaves a source alone "
-              "while its encode is in place:")
+              "through a link that loops), so not checked; delete any still in place, "
+              "which `run` no longer knows for an encode:")
         for output in unchecked:
             print(f"  {output}")
     return 0

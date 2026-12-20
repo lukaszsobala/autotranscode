@@ -1470,19 +1470,25 @@ What a stop keeps:
   queue. A `state.json` that cannot be read is moved to `state.json.unreadable`
   before the next save, not overwritten. A finished file stays finished when its
   encode is moved or deleted, so that a moved one is not made again; `forget`
-  drops a record, to encode a file again. Each record it drops, with its
+  drops a record, to encode a file again, once its encode is gone. While the
+  encode is in place its record stays: the record is what keeps `run` from
+  taking the encode for a new film (with AV1 sources and `replace_source` on,
+  encoding it again and deleting it). Each record it drops, with its
   estimate, is first added to `state.json.forgotten` beside the ledger, one JSON
   object a line, never rewritten (a line that does not read as JSON is a write
   cut short, and holds nothing forgotten). Like `state.json`, it is readable by
-  its owner only. To put one back, with nothing else writing the ledger (no
-  `run`, `estimate`, `regrain`, `check --fix` or `forget` going, since an edit by
-  hand takes no lock and would undo theirs): copy its `"record"` into
+  its owner only; a `forget` that cannot make it so forgets nothing. To put one
+  back, with nothing else writing the ledger (no `run`, `estimate`, `regrain`,
+  `check --fix` or `forget` going, since an edit by hand takes no lock and
+  would undo theirs): copy its `"record"` into
   `state.json`'s `"records"` under its `"key"`, but only when no record is
   there under that key. One there is either the same record, from a `forget`
   that stopped before it dropped anything, or a newer one: a `run` that has
   encoded the source again since, which the copy would undo. Copy its
   `"estimate"`, if any, into `"estimates"` under the same key, unless one is
-  there already; that one is newer.
+  there already; that one is newer. Of several lines with one key, put back the
+  last: an earlier one is a record forgotten since in a later line, or one a
+  `forget` stopped before dropping.
 - **One `run` per work directory.** A second `run` would start on the video the
   first is encoding, share its chunks, staged copy and output, and delete the
   staged source under it. So `run` holds an `flock` on `run.lock` and stops at

@@ -17,7 +17,7 @@ import os
 import stat
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +78,22 @@ def _key(path: Path) -> str:
         return f"{path.resolve()}::{path.stat().st_size}"
     except OSError:
         return str(path.resolve())
+
+
+def sized(path: Path) -> Callable[[Record], Record]:
+    """A change for Ledger.change: the size of the encode at `path`, for a record that
+    still names it. Read under the ledger's lock, not before: an encode deleted
+    meanwhile, its record forgotten and its source encoded again to the same path
+    would otherwise get the old file's size, and a record forgotten and encoded
+    again elsewhere this file's."""
+    def change(kept: Record) -> Record:
+        if not kept.output or Path(kept.output).resolve() != path.resolve():
+            return kept
+        try:
+            return replace(kept, output_bytes=path.stat().st_size)
+        except FileNotFoundError:
+            return kept
+    return change
 
 
 class Ledger:
@@ -246,8 +262,11 @@ class Ledger:
         fd = os.open(self.forgotten_path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
         with open(fd, "a+b") as handle:
             if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
-                with contextlib.suppress(OSError):   # another's file: theirs to change
+                try:
                     os.fchmod(fd, 0o600)
+                except OSError as exc:   # another's: then nothing is forgotten
+                    raise OSError(exc.errno, f"{self.forgotten_path} can be read by "
+                                  "others and is not ours to make private") from exc
             # A write cut short before (a full disk) leaves half a line; started on
             # a line of its own, each entry here still reads whole.
             handle.seek(0, os.SEEK_END)
