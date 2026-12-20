@@ -9,6 +9,7 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import dataclasses
+import errno
 import fcntl
 import hashlib
 import io
@@ -21,6 +22,7 @@ import random
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -6852,6 +6854,26 @@ class TestForget(unittest.TestCase):
                 self.assertRaisesRegex(OSError, "no sync"):
             self._forget(str(self.films["B"][0]))
         self.assertEqual(self._left(), ["B.mkv"], "not on the disk, not forgotten")
+
+    def test_a_disk_error_syncing_the_folder_forgets_nothing(self):
+        # util.flush let any error pass for a folder, the disk's own (EIO) with
+        # those of filesystems that cannot sync one: records went unsynced.
+        fsync = os.fsync
+
+        def folder_fails(code: int):
+            def sync(fd: int) -> None:
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError(code, os.strerror(code))
+                fsync(fd)
+            return sync
+
+        with unittest.mock.patch.object(util.os, "fsync", folder_fails(errno.EIO)), \
+                self.assertRaises(OSError):
+            self._forget(str(self.films["A"][0]))
+        self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
+        with unittest.mock.patch.object(util.os, "fsync", folder_fails(errno.EINVAL)):
+            code, _ = self._forget(str(self.films["A"][0]))
+        self.assertEqual((code, self._left()), (0, ["B.mkv"]), "a folder it cannot sync")
 
     def test_a_folder_says_what_it_could_not_check(self):
         # Encodes recorded relative to where `run` ran cannot be found in a folder:
