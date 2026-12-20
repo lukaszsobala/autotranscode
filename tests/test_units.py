@@ -2896,11 +2896,13 @@ class TestUpdate(unittest.TestCase):
         self.assertIn("is the newest", out)
 
     def test_the_newest_release_is_the_highest_version_not_the_last_tag(self):
-        self.release("0.10.0")
-        self.release("0.9.0")   # tagged later, but older
+        # Above any version this checkout will be, as the default 9.9.9 is: 0.10.0
+        # was below 1.0.0, so there was no update to find.
+        self.release("9.10.0")
+        self.release("9.9.0")   # tagged later, and older, though later as text
         code, out = self.update(check_only=True)
         self.assertEqual(code, 1)
-        self.assertIn("autotranscode 0.10.0 is available", out)
+        self.assertIn("autotranscode 9.10.0 is available", out)
 
     def test_it_installs_the_release_not_the_branch_after_it(self):
         self.release()
