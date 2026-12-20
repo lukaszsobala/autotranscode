@@ -6800,6 +6800,59 @@ class TestForget(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("a link on the way loops", logged.output[0])
 
+    def test_real_link_loops_are_caught_on_every_python(self):
+        # From 3.13 on, a loose resolve lets a loop through instead of raising; a
+        # looping encode then went unreported, and a looping path was taken.
+        loop = self.root / "loop"
+        loop.mkdir()
+        (loop / "a").symlink_to("b")
+        (loop / "b").symlink_to("a")
+        source = self.library / "E.mkv"
+        source.write_bytes(b"s" * 10)
+        self.ledger.record(source, Record(source=str(source), status="done",
+                                          output=str(loop / "a" / "E.av1.mkv")))
+        code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn("could not be placed", said)
+        with self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget(str(loop / "a" / "F.av1.mkv"))
+        self.assertEqual(code, 1)
+        self.assertIn("a link on the way loops", logged.output[0])
+        # A deleted encode is still named by where it was.
+        self.assertIsNotNone(cli._resolved(self.root / "gone" / "G.av1.mkv"))
+
+    def test_an_old_encode_that_is_itself_a_loop_is_not_placed(self):
+        source = self.library / "S.mkv"
+        source.write_bytes(b"s" * 10)
+        with contextlib.chdir(self.library):
+            self.ledger.record(Path("S.mkv"), Record(source="S.mkv", status="done",
+                                                     output="S.av1.mkv"))
+        (self.library / "S.av1.mkv").symlink_to("S.av1.mkv")
+        code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn("could not be placed", said)
+        self.assertNotIn("delete these first", said)
+
+    def test_half_a_line_left_before_does_not_spoil_the_next_entry(self):
+        # A write cut short (a full disk) left half a line, and the next entry was
+        # written onto its end: unreadable, though its record was forgotten.
+        aside = self.root / "state.json.forgotten"
+        aside.write_text('{"forgotten_at": "2026-', encoding="utf-8")
+        self._forget(str(self.films["A"][0]))
+        lines = aside.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], '{"forgotten_at": "2026-')
+        self.assertEqual(json.loads(lines[1])["record"]["source"], str(self.films["A"][0]))
+
+    def test_the_copy_is_on_the_disk_before_the_record_goes(self):
+        flushed: list[Path] = []
+        with unittest.mock.patch.object(state, "flush", side_effect=flushed.append):
+            self._forget(str(self.films["A"][0]))
+        self.assertEqual(flushed, [self.root])
+        with unittest.mock.patch.object(state, "flush", side_effect=OSError("no sync")), \
+                self.assertRaisesRegex(OSError, "no sync"):
+            self._forget(str(self.films["B"][0]))
+        self.assertEqual(self._left(), ["B.mkv"], "not on the disk, not forgotten")
+
     def test_a_folder_says_what_it_could_not_check(self):
         # Encodes recorded relative to where `run` ran cannot be found in a folder:
         # a success for the rest must not read as one for all of it.

@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from .util import log
+from .util import flush, log
 
 
 @dataclass(slots=True)
@@ -240,10 +240,20 @@ class Ledger:
                 "forgotten_at": when, "key": key, "record": asdict(self.records[key]),
                 "estimate": asdict(guess) if guess else None,
             }, sort_keys=True))
-        with self.forgotten_path.open("a", encoding="utf-8") as handle:
-            handle.write("".join(f"{line}\n" for line in lines))
+        with self.forgotten_path.open("a+b") as handle:
+            # A write cut short before (a full disk) leaves half a line; started on
+            # a line of its own, each entry here still reads whole.
+            handle.seek(0, os.SEEK_END)
+            if handle.tell():
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    lines.insert(0, "")
+            handle.write("".join(f"{line}\n" for line in lines).encode())
             handle.flush()
             os.fsync(handle.fileno())
+        # A new file's name is on the disk only once its folder is: otherwise the
+        # ledger's next save could reach the disk first, and a power cut lose both.
+        flush(self.forgotten_path.parent)
 
     def guess(self, source: Path, settings: str | Collection[str]) -> Guess | None:
         """The estimate for `source` made with these settings, if there is one.

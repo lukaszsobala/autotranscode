@@ -322,8 +322,17 @@ def _filed_path(key: str) -> Path:
 
 
 def _resolved(path: Path) -> Path | None:
-    """`path` resolved, or None when a link on the way loops: Python before 3.13
-    raises then, and one such record stopped `forget` for every film."""
+    """`path` resolved, or None when a link on the way loops. Resolved loosely, a
+    loop raises before Python 3.13 (one such record stopped `forget` for every
+    film) and goes unnoticed from 3.13 on; strictly, it raises on both, and so
+    does a path that is not there, which is allowed: an encode deleted already is
+    named by where it was."""
+    try:
+        return path.resolve(strict=True)
+    except FileNotFoundError:
+        pass
+    except (OSError, RuntimeError):
+        return None
     try:
         return path.resolve()
     except (OSError, RuntimeError):
@@ -353,7 +362,7 @@ def _recorded_output(key: str, record: Record, given: Sequence[Path] = ()) -> Pa
         if (item.name in (output.name, source.name)
                 and _resolved(item.parent / source.name) == filed
                 and (folder := _resolved(item.parent)) is not None):
-            return folder / output.name
+            return _resolved(folder / output.name)     # None if the encode is a loop
     return None
 
 

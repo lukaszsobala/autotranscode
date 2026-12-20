@@ -1472,7 +1472,10 @@ What a stop keeps:
   encode is moved or deleted, so that a moved one is not made again; `forget`
   drops a record, to encode a file again. Each record it drops, with its
   estimate, is first added to `state.json.forgotten` beside the ledger, one JSON
-  object a line, never rewritten. To put one back, with no `run` going: copy its
+  object a line, never rewritten (a line that does not read as JSON is a write
+  cut short, and holds nothing forgotten). To put one back, with nothing else
+  writing the ledger (no `run`, `estimate`, `regrain`, `check --fix` or `forget`
+  going, since an edit by hand takes no lock and would undo theirs): copy its
   `"record"` into `state.json`'s `"records"` under its `"key"`, and its
   `"estimate"`, if any, into `"estimates"` under the same key.
 - **One `run` per work directory.** A second `run` would start on the video the
