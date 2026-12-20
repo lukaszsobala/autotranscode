@@ -1533,6 +1533,35 @@ write leaves a file it refuses to parse, and the video restarts from zero. The
 window is a fraction of a millisecond per chunk and the cost one video, so this
 is worth knowing rather than engineering around. A UPS closes it.
 
+### Moving a library
+
+autotranscode does not move files, and nothing in it follows a move: the ledger
+knows each source by its full path (and size), and each encode by where it was
+written. What a move by hand, a new mount point or a new folder name does:
+
+- **`run` does not encode a moved film again** if its encode moved with it: an
+  output already where this run would write one counts as finished. With
+  `output.directory`, encodes that stayed where they were still count, as long as
+  the library is named by its new root, since the output folder mirrors the
+  folders below it.
+- **`regrain` no longer finds moved encodes.** It finds a film's source through
+  the ledger's record of where its encode was written, so a moved one reads as
+  not autotranscode's.
+- **`check` cannot compare a moved encode with its source**, which it finds the
+  same way: damage is reported without saying whether the source has it too.
+  Name the folders the encodes are in now; `check` with no folders lists only
+  those still where they were written.
+- **Work under way starts again.** A film's work directory is named after its
+  source's full path, so a half-encoded film starts afresh, and `clean` takes its
+  old work directory for that of a source gone (or, with the old folder missing
+  or empty, of a disk not mounted, and keeps it: `clean --all` removes it).
+- **Encodes moved in beside their sources are found with them** on the next run,
+  probed, and recorded as skipped for being AV1 already. Harmless, if untidy.
+
+So finish or stop what is under way before a move, and keep the encodes beside
+their sources (or in the same place under `output.directory`). Moving the
+encodes, not the sources, costs only `regrain` and `check`'s comparison for them.
+
 ## Docker
 
 Containers need a Linux kernel, so on a Mac every Docker runtime runs a Linux VM,
