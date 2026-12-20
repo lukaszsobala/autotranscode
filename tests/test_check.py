@@ -411,6 +411,32 @@ class TestConfirm(unittest.TestCase):
             check.confirm(CHAIN, Path("/old"), Path("/new"), check.Scan(99.0, 1, tracks))
 
 
+class TestRecoveryAdvice(unittest.TestCase):
+    def test_only_irreparable_damage_calls_for_forgetting_the_encode(self):
+        damage = [check.Problem("hole", "audio", 30.0, 3.0)]
+        cases = (
+            (check.Verdict("fine", damage), 1, True),
+            (check.Verdict("fine", []), 0, False),
+            (check.Verdict("to fix", []), 1, False),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = config.Config()
+            cfg.paths.state_file = str(Path(tmp) / "state.json")
+            output = Path(tmp) / "Film.av1.mkv"
+            output.touch()
+            for verdict, status, damaged in cases:
+                with self.subTest(outcome=verdict.outcome, damaged=damaged):
+                    with unittest.mock.patch.object(check, "check_one", return_value=verdict), \
+                            self.assertLogs(util.log, "INFO") as logged:
+                        self.assertEqual(check.main(cfg, CHAIN, [output]), status)
+                    messages = "\n".join(logged.output)
+                    if damaged:
+                        self.assertRegex(messages, r"delete it, .*autotranscode forget.*"
+                                                    r"then .*autotranscode run.*the source")
+                    else:
+                        self.assertNotIn("autotranscode forget", messages)
+
+
 class TestHolding(unittest.TestCase):
     def test_a_video_is_held_by_one_writer_at_a_time(self):
         with tempfile.TemporaryDirectory() as tmp:
