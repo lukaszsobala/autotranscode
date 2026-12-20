@@ -6744,6 +6744,11 @@ class TestForget(unittest.TestCase):
         self.assertIn("1 record(s) forgotten", said)
         self.assertIn("1 changed since they were listed, so they stay", said)
         self.assertEqual(Ledger(self.root / "state.json").get(source_a), newer)
+        # Only B's encode is to be deleted: A's record stays, and deleting the encode
+        # it was shown with would not get A made again.
+        advice = said.split("delete these first to encode them again:")[1]
+        self.assertIn(str(self.films["B"][1]), advice)
+        self.assertNotIn(str(self.films["A"][1]), advice)
 
     def test_an_encode_beside_a_linked_source_is_placed_by_the_link(self):
         # "run film.mkv" with film.mkv a link: the key names the link's target, and
@@ -6767,6 +6772,34 @@ class TestForget(unittest.TestCase):
         self.assertIn(f"delete these first to encode them again:\n  {beside_link}", said)
         self.assertEqual(self._left(), ["A.mkv", "B.mkv"])
 
+    def test_a_link_that_loops_in_one_record_does_not_stop_the_rest(self):
+        # Python before 3.13 raises on a link loop while resolving; one such record
+        # stopped `forget` for every film.
+        looped = self.root / "loop" / "E.av1.mkv"
+        source = self.library / "E.mkv"
+        source.write_bytes(b"s" * 10)
+        self.ledger.record(source, Record(source=str(source), status="done",
+                                          output=str(looped)))
+        resolve = Path.resolve
+
+        def loops(path: Path, *args: Any, **kwargs: Any) -> Path:
+            if "loop" in path.parts:
+                raise RuntimeError(f"Symlink loop from {path!r}")
+            return resolve(path, *args, **kwargs)
+
+        with unittest.mock.patch.object(Path, "resolve", loops):
+            code, said = self._forget(str(self.films["A"][0]))
+            self.assertEqual((code, self._left()), (0, ["B.mkv", "E.mkv"]))
+            code, said = self._forget(str(source))
+        self.assertEqual(code, 0)
+        self.assertIn("could not be placed", said)
+        self.assertIn(f"  {looped}", said)
+        with unittest.mock.patch.object(Path, "resolve", loops), \
+                self.assertLogs(util.log, "ERROR") as logged:
+            code, _ = self._forget(str(looped))
+        self.assertEqual(code, 1)
+        self.assertIn("a link on the way loops", logged.output[0])
+
     def test_a_folder_says_what_it_could_not_check(self):
         # Encodes recorded relative to where `run` ran cannot be found in a folder:
         # a success for the rest must not read as one for all of it.
@@ -6776,11 +6809,14 @@ class TestForget(unittest.TestCase):
         source.write_bytes(b"s" * 10)
         self.ledger.record(source, Record(source=str(source), status="done",
                                           output="encodes/E.av1.mkv"))
+        gap = "1 other encode(s) could not be placed"
+        code, said = self._forget("--dry-run", str(self.library))
+        self.assertEqual(code, 0)
+        self.assertIn(gap, said, "a dry run hid what the real one would say")
         code, said = self._forget("--yes", str(self.library))
         self.assertEqual(code, 0)
         self.assertIn("2 record(s) forgotten", said)
-        self.assertIn("1 other encode(s) are recorded relative to the folder `run` ran in",
-                      said)
+        self.assertIn(gap, said)
         code, said = self._forget(str(source))
         self.assertNotIn("other encode(s)", said)
 

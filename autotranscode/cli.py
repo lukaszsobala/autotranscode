@@ -321,6 +321,15 @@ def _filed_path(key: str) -> Path:
     return Path(path if mark and size.isdigit() else key)
 
 
+def _resolved(path: Path) -> Path | None:
+    """`path` resolved, or None when a link on the way loops: Python before 3.13
+    raises then, and one such record stopped `forget` for every film."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
 def _recorded_output(key: str, record: Record, given: Sequence[Path] = ()) -> Path | None:
     """Where `record`'s encode is, whatever folder this runs in; None when that
     cannot be told.
@@ -331,18 +340,20 @@ def _recorded_output(key: str, record: Record, given: Sequence[Path] = ()) -> Pa
     `run` was given it, beside which a file of the source's name is the file the
     key names. Not beside the file the key names: the key is resolved, and a source
     named through a link had its encode written beside the link, not its target.
-    Any other relative output (a relative output.directory or -o) is not placed."""
+    Any other relative output (a relative output.directory or -o) is not placed,
+    nor one reached through a link that loops."""
     output = Path(record.output)
     if output.is_absolute():
-        return output.resolve()
+        return _resolved(output)
     source = Path(record.source)
     if output.parent != source.parent:
         return None
     filed = _filed_path(key)
     for item in given:
         if (item.name in (output.name, source.name)
-                and (item.parent / source.name).resolve() == filed):
-            return item.parent.resolve() / output.name
+                and _resolved(item.parent / source.name) == filed
+                and (folder := _resolved(item.parent)) is not None):
+            return folder / output.name
     return None
 
 
@@ -359,26 +370,37 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
     """
     ledger = Ledger(cfg.state_path)
     given = [item.expanduser().absolute() for item in args.inputs]
-    named = [item.resolve() for item in given]
+    named = []
+    for item in given:
+        if (resolved := _resolved(item)) is None:
+            log.error("%s: a link on the way loops", item)
+            return 1
+        named.append(resolved)
     placed = {key: _recorded_output(key, record, given)
               for key, record in ledger.records.items() if record.output}
     found = {key: record for key, record in ledger.records.items()
              if _matches(_filed_path(key), named)
              or ((output := placed.get(key)) is not None and _matches(output, named))}
     # Encodes the paths given could not be checked against: recorded relative to
-    # where `run` ran. Said, so that a folder's success is not taken for all of it.
+    # where `run` ran, or through a link that loops. Said, so that a folder's
+    # success (or its dry run) is not taken for all of it.
     unplaced = sum(1 for key, output in placed.items()
                    if output is None and key not in found)
     if not found:
         log.error("the ledger has nothing about %s",
                   ", ".join(str(item) for item in args.inputs))
         if unplaced:
-            log.error("some encodes are recorded relative to the folder `run` ran in, "
-                      "which the ledger does not say; name their sources instead")
+            log.error("some encodes could not be placed (recorded relative to the folder "
+                      "`run` ran in, which the ledger does not say, or through a link that "
+                      "loops); name their sources instead")
         return 1
     for record in found.values():
         print(f"{record.status:<8} {record.source}"
               + (f"\n         -> {record.output}" if record.output else ""))
+    if unplaced and any(item.is_dir() for item in named):
+        print(f"{unplaced} other encode(s) could not be placed (recorded relative to the "
+              "folder `run` ran in, or through a link that loops), so a folder could not "
+              "be checked against them; name their sources to forget them")
     if args.dry_run:
         print(f"{len(found)} record(s); nothing forgotten (dry run)")
         return 0
@@ -395,7 +417,8 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
         if answer.strip().lower() not in {"y", "yes"}:
             print("nothing forgotten")
             return 1
-    forgotten = ledger.forget(found)
+    dropped = ledger.forget(found)
+    forgotten = len(dropped)
     print(f"{forgotten} record(s) forgotten")
     if forgotten:
         print(f"a copy of each is kept in {ledger.forgotten_path}; TECHNICAL.md says how "
@@ -403,7 +426,9 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
     if forgotten < len(found):
         print(f"{len(found) - forgotten} changed since they were listed, so they stay; "
               "run `forget` again to see them as they are now")
-    outputs = {key: placed.get(key) for key, record in found.items() if record.output}
+    # Only those that went: a record kept as changed still marks its film done, and
+    # deleting the encode it named would not get that film made again.
+    outputs = {key: placed.get(key) for key in dropped if found[key].output}
     kept = sorted({str(output) for output in outputs.values()
                    if output is not None and output.exists()})
     if kept:
@@ -413,14 +438,11 @@ def cmd_forget(args: argparse.Namespace, cfg: config.Config) -> int:
             print(f"  {output}")
     if unchecked := sorted(found[key].output for key, output in outputs.items()
                            if output is None):
-        print("recorded relative to the folder `run` ran in, so not checked; `run` "
-              "leaves a source alone while its encode is in place:")
+        print("could not be placed (recorded relative to the folder `run` ran in, or "
+              "through a link that loops), so not checked; `run` leaves a source alone "
+              "while its encode is in place:")
         for output in unchecked:
             print(f"  {output}")
-    if unplaced and any(item.is_dir() for item in named):
-        print(f"{unplaced} other encode(s) are recorded relative to the folder `run` ran "
-              "in, so a folder could not be checked against them; name their sources "
-              "to forget them")
     return 0
 
 

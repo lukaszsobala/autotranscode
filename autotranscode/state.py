@@ -203,11 +203,11 @@ class Ledger:
             if key in self.records:
                 self.records[key] = change(self.records[key])
 
-    def forget(self, chosen: Mapping[str, Record]) -> int:
+    def forget(self, chosen: Mapping[str, Record]) -> list[str]:
         """Drop the records in `chosen` (key: the record as it was shown), so that
         `run` takes their sources up again as if new, and their estimates with them:
         an estimate of too small a saving would skip the source all the same, and a
-        film to be made again is wanted whatever it saves. Returns how many went.
+        film to be made again is wanted whatever it saves. Returns the keys that went.
 
         A record no longer as it was shown stays: another process changed it since,
         and a `run` may have finished the source again under the same key, which
@@ -224,7 +224,7 @@ class Ledger:
             for key in dropped:
                 del self.records[key]
                 self.guesses.pop(key, None)
-        return len(dropped)
+        return dropped
 
     @property
     def forgotten_path(self) -> Path:
