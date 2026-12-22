@@ -1350,6 +1350,85 @@ flat areas from 4% too much grain to 26%, could not be seen at normal
 brightness. Parts still join: over 752 frames with seven scenes, parts differed
 from one pass in 13 frames, by 0.03% of luma's strength on average.
 
+### Grain from other SVT-AV1 forks
+
+Three forks of SVT-AV1 have grain options of their own. They were compared with
+autotranscode's grain on the four public-domain excerpts in December 2026:
+[Tritium](https://github.com/Uranite/svt-av1-tritium) v4.3.1-169-g49f93493f,
+[HDR](https://github.com/juliobbv-p/svt-av1-hdr) v4.3.1-5-g8aa8109cb and
+[Psy](https://github.com/psy-ex/svt-av1-psy) v3.0.2-5-g8dcb7f8d, with SVT-AV1
+4.3.1. None brings a new estimator: Tritium's `--film-grain -1` is SvtFgEssential's
+analysis, and HDR's and Psy's tables were byte-identical to SVT-AV1's. Beyond
+those, HDR's `--noise` and Tritium's `--photon-noise` (with
+`--photon-noise-chroma`) are fixed tables with a single strength.
+
+Each excerpt was encoded once with autotranscode 1.0.0's defaults, and every
+candidate's table was written into that encode, so only the grain differs. Grain
+added (as played minus the encode without grain) was compared with grain lost
+(the source minus the encode without grain) in flat 32x32 blocks, on five
+aspects, each as a factor where 1 is the source's grain:
+
+- **strength**: luma grain added over lost;
+- **curve**: how far that ratio strays across brightness (e to the rms of its
+  log over 64-level bands, around the overall ratio);
+- **colour**: Cb and Cr added over lost on Apollo 11 and Charade; on NOTLD,
+  black and white, one plus the colour added over the luma lost. JFK is left out:
+  the colour it loses is the transfer's compression blocks, not grain;
+- **texture**: how much finer or coarser, as (1 - correlation with the next
+  pixel) added over lost;
+- **repeats**: the strongest autocorrelation 7 to 100 pixels away, as
+  `scripts/grain_seeds.py` scores seeds, over the lost grain's; less counts as 1.
+
+The score is the geometric mean over the five aspects and four excerpts:
+
+| Method | Score | Strength | Curve | Colour | Texture | Repeats |
+|---|---|---|---|---|---|---|
+| **autotranscode** (SvtFgEssential's curves) | **1.20** | 1.06 | 1.04 | 1.03 | 1.32 | 1.60 |
+| autotranscode with SVT-AV1's curves | 1.21 | 1.04 | 1.04 | 1.08 | 1.32 | 1.60 |
+| SvtFgEssential's own grain, calibrated | 1.32 | 1.29 | 1.11 | 1.14 | 1.21 | 1.96 |
+| SvtFgEssential's own grain (Tritium `--film-grain -1`) | 1.34 | 1.45 | 1.10 | 1.10 | 1.21 | 1.96 |
+| SVT-AV1's own grain, calibrated | 1.51 | 1.69 | 1.19 | 1.21 | 1.78 | 1.71 |
+| SVT-AV1's own grain (HDR, Psy) | 1.78 | 3.09 | 1.19 | 1.53 | 1.80 | 1.70 |
+| HDR `--noise 50` | 1.84 | 2.29 | 1.57 | 2.22 | 1.74 | 1.59 |
+| Tritium `--photon-noise 25600 --photon-noise-chroma 1` | 1.91 | 2.36 | 1.13 | 3.63 | 2.06 | 1.51 |
+
+"Own grain" is the table as the encoder wrote it, with its texture and seeds;
+"calibrated" keeps those and corrects the strength scene by scene. SVT-AV1's
+curves score the same with adaptive grain off (1.21). The fixed tables were set
+to suit grainy film (`--noise 20` and ISO 1600 drew almost nothing).
+
+- **What decides the result is calibration and texture, not the estimator.**
+  Through calibration and the lag-1 texture, SVT-AV1's curves do as well as
+  SvtFgEssential's. SVT-AV1 can only estimate while it encodes, though: 14 to 25
+  minutes for NOTLD's two minutes at preset 10 on the RK3588, against 22 seconds.
+- **SVT-AV1's own grain is a quarter to two fifths as strong as the grain lost**
+  on every excerpt, and its texture is close to pixel noise.
+- **SvtFgEssential's own texture** is the only one as coarse as the source's on
+  NOTLD and Charade, but it repeats most: the swirl described in
+  [Grain texture](#grain-texture).
+- **A fixed table fits one video at a time**: each strength suits one excerpt and
+  misses the others by up to 4.5 times. Photon noise's colour follows luma, so it
+  adds colour noise even to black and white.
+- **No method has the source's texture.** The others draw finer grain than
+  three of the four excerpts have, and all repeat more than the film grain of
+  Apollo 11, NOTLD and Charade: AV1 cuts a frame's grain from one small template.
+
+The same crops as [docs/grain-examples.md](docs/grain-examples.md), brightness
+only, the picture taken out and the difference amplified 8x: the grain the
+encode lost, then what each method adds.
+
+![NOTLD: the grain the encode lost next to the grain each method adds, amplified](docs/grain-forks-notld.png)
+
+![Apollo 11: the grain the encode lost next to the grain each method adds, amplified](docs/grain-forks-apollo11.png)
+
+![JFK: the grain the encode lost next to the grain each method adds, amplified](docs/grain-forks-jfk.png)
+
+![Charade: the grain the encode lost next to the grain each method adds, amplified](docs/grain-forks-charade.png)
+
+JFK's colour, Cb on a flat dark area: what the encode lost comes in squares.
+
+![JFK, Cb only: the colour the encode lost, in compression blocks, next to what each method adds](docs/grain-forks-jfk-cb.png)
+
 ### Why grav1synth is patched
 
 0.2.0, the latest release, does not compile against FFmpeg 8.1, which Homebrew's
