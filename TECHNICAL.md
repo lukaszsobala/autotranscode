@@ -1388,14 +1388,14 @@ methods are ranked by Score, and the other columns show where each falls short.
 
 | Method | Score | Strength | Curve | Colour | Texture | Repeats |
 |---|---|---|---|---|---|---|
-| **autotranscode** (SvtFgEssential's curves) | **1.20** | 1.06 | 1.04 | 1.03 | 1.32 | 1.60 |
-| autotranscode with SVT-AV1's curves | 1.21 | 1.04 | 1.04 | 1.08 | 1.32 | 1.60 |
-| SvtFgEssential's own grain, calibrated | 1.32 | 1.29 | 1.11 | 1.14 | 1.21 | 1.96 |
-| SvtFgEssential's own grain (Tritium `--film-grain -1`) | 1.34 | 1.45 | 1.10 | 1.10 | 1.21 | 1.96 |
+| autotranscode (SvtFgEssential's curves) | **1.20** | 1.06 | **1.04** | **1.03** | 1.32 | 1.60 |
+| autotranscode with SVT-AV1's curves | 1.21 | **1.04** | **1.04** | 1.08 | 1.32 | 1.60 |
+| SvtFgEssential's own grain, calibrated | 1.32 | 1.29 | 1.11 | 1.14 | **1.21** | 1.96 |
+| SvtFgEssential's own grain (Tritium `--film-grain -1`) | 1.34 | 1.45 | 1.10 | 1.10 | **1.21** | 1.96 |
 | SVT-AV1's own grain, calibrated | 1.51 | 1.69 | 1.19 | 1.21 | 1.78 | 1.71 |
 | SVT-AV1's own grain (HDR, Psy) | 1.78 | 3.09 | 1.19 | 1.53 | 1.80 | 1.70 |
 | HDR `--noise 50` | 1.84 | 2.29 | 1.57 | 2.22 | 1.74 | 1.59 |
-| Tritium `--photon-noise 25600 --photon-noise-chroma 1` | 1.91 | 2.36 | 1.13 | 3.63 | 2.06 | 1.51 |
+| Tritium `--photon-noise 25600 --photon-noise-chroma 1` | 1.91 | 2.36 | 1.13 | 3.63 | 2.06 | **1.51** |
 
 "Own grain" is the table as the encoder wrote it, with its texture and seeds;
 "calibrated" keeps those and corrects the strength scene by scene. SVT-AV1's
