@@ -209,6 +209,18 @@ University and Charade, with measurements and the grain on its own.
 [How the grain is made](TECHNICAL.md#how-the-grain-is-made) goes through the steps,
 with the measurements behind each.
 
+Against the grain options of SVT-AV1 and its forks on the same four excerpts, scored
+by how many times off from the source's grain each is (lower is better; see the
+[grain benchmark](TECHNICAL.md#grain-benchmark)):
+
+| Grain | Score | Furthest off in |
+|---|---|---|
+| **autotranscode** | **1.20** | repeating patterns, texture too fine |
+| SVT-AV1-Tritium `--film-grain -1` | 1.34 | repeating patterns, strength |
+| SVT-AV1, SVT-AV1-HDR, SVT-AV1-PSY `--film-grain` | 1.78 | strength: far too weak |
+| SVT-AV1-HDR `--noise 50` | 1.84 | strength, colour |
+| SVT-AV1-Tritium `--photon-noise` | 1.91 | colour, strength |
+
 ### Where the grain falls short
 
 - **Some players show no grain.** mpv, VLC and desktop browsers draw it (through
