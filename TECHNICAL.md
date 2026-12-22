@@ -1350,7 +1350,7 @@ flat areas from 4% too much grain to 26%, could not be seen at normal
 brightness. Parts still join: over 752 frames with seven scenes, parts differed
 from one pass in 13 frames, by 0.03% of luma's strength on average.
 
-### Grain from other SVT-AV1 forks
+### Grain benchmark
 
 Three forks of SVT-AV1 have grain options of their own. They were compared with
 autotranscode's grain on the four public-domain excerpts in December 2026:
@@ -1366,7 +1366,8 @@ Each excerpt was encoded once with autotranscode 1.0.0's defaults, and every
 candidate's table was written into that encode, so only the grain differs. Grain
 added (as played minus the encode without grain) was compared with grain lost
 (the source minus the encode without grain) in flat 32x32 blocks, on five
-aspects, each as a factor where 1 is the source's grain:
+aspects, each as a factor where 1 is the source's grain. A ratio below 1 counts
+as its inverse, so half as strong and twice as strong both score 2:
 
 - **strength**: luma grain added over lost;
 - **curve**: how far that ratio strays across brightness (e to the rms of its
@@ -1376,10 +1377,14 @@ aspects, each as a factor where 1 is the source's grain:
   the colour it loses is the transfer's compression blocks, not grain;
 - **texture**: how much finer or coarser, as (1 - correlation with the next
   pixel) added over lost;
-- **repeats**: the strongest autocorrelation 7 to 100 pixels away, as
-  `scripts/grain_seeds.py` scores seeds, over the lost grain's; less counts as 1.
+- **repeats**: the strongest autocorrelation 7 to 100 pixels away within a
+  256x256 window (`far_peak` in `scripts/grain_seeds.py`, which averages it over
+  four such windows of a 512x512 frame), averaged over the flattest window of 8
+  frames spread through each excerpt, over the lost grain's; less counts as 1.
 
-The score is the geometric mean over the five aspects and four excerpts:
+The score is the geometric mean over the five aspects and four excerpts.
+**How to read it:** lower is better, 1.00 would be grain like the source's,
+methods are ranked by Score, and the other columns show where each falls short.
 
 | Method | Score | Strength | Curve | Colour | Texture | Repeats |
 |---|---|---|---|---|---|---|
