@@ -108,15 +108,18 @@ class GrainReport:
     sample_times: list[float]
     grainy: bool
     denoise_filter: str
+    noise_cost_mbps: float | None = None
 
     def describe(self, denoising: bool = True) -> str:
         """One log line. `denoising` says whether the filter will actually be used;
         naming a denoiser that is never applied only misleads."""
         verdict = "grain route" if self.grainy else "no grain route"
+        cost_note = (f", noise cost {self.noise_cost_mbps:.1f} Mbit/s@4K"
+                     if self.noise_cost_mbps is not None else "")
         detail = f" ({self.denoise_filter or 'none'})" if denoising else ""
         return (
             f"grain probe: mean PSNR {self.mean_psnr:.2f} dB over "
-            f"{len(self.per_sample_psnr)} samples -> {verdict}{detail}"
+            f"{len(self.per_sample_psnr)} samples{cost_note} -> {verdict}{detail}"
         )
 
 
@@ -154,6 +157,22 @@ def _denoise_for(psnr: float, cfg: Config) -> str:
         if psnr < threshold:
             return params
     return LIGHTEST_DENOISE
+
+
+def _scale_denoise(filter_str: str, keep: float) -> str:
+    """Scale an ``hqdn3d=...`` filter down by ``keep`` (0..1), or drop it at 0."""
+    if not filter_str or keep <= 0.0:
+        return ""
+    if keep >= 1.0 or not filter_str.startswith("hqdn3d="):
+        return filter_str
+    parts = filter_str.removeprefix("hqdn3d=").split(":")
+    scaled: list[str] = []
+    for part in parts:
+        try:
+            scaled.append(f"{float(part) * keep:.2g}")
+        except ValueError:
+            scaled.append(part)
+    return "hqdn3d=" + ":".join(scaled)
 
 
 def measure(info: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> GrainReport:
@@ -198,12 +217,24 @@ def measure(info: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> Grain
     else:
         grainy = mean < cfg.grain.threshold_db
 
+    denoise = _denoise_for(mean, cfg) if grainy else ""
+    noise_cost: float | None = None
+    if cfg.grain.fine_texture_probe and denoise:
+        from . import finetexture, verify
+        pre = encode.deinterlace_filter(info, cfg)
+        noise_cost = finetexture.cost(
+            info, chain, first=pre, decode=verify.decode_pool(chain, info.path),
+        )
+        if noise_cost is not None:
+            denoise = _scale_denoise(denoise, finetexture.keep_ratio(noise_cost))
+
     return GrainReport(
         mean_psnr=mean,
         per_sample_psnr=scores,
         sample_times=times,
         grainy=grainy,
-        denoise_filter=_denoise_for(mean, cfg) if grainy else "",
+        denoise_filter=denoise,
+        noise_cost_mbps=noise_cost,
     )
 
 

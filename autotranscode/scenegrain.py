@@ -440,6 +440,101 @@ def pair_command(chain: Toolchain, window: Window, first: tuple[Path, bool, str,
             "-pix_fmt", "yuv420p10le", "-"]
 
 
+# Maximum windows decoded in a single multi-input ffmpeg batch (two inputs per
+# window -> 16 inputs per process). Batching amortizes process startup and
+# hardware decode device initialization across windows.
+MAX_BATCH = 8
+
+
+def _stream_decode_args(chain: Toolchain, path: Path, with_grain: bool,
+                        software: bool, method: str | None) -> list[str]:
+    """Decode input options for one stream, honoring an explicit pool ``method``."""
+    if software or method is None:
+        decode = verify.decode_args(chain, path, grain=with_grain, software=software)
+    else:
+        codec = verify._video(chain.ffprobe, path).codec
+        decode = verify.decode_flags(chain, method, codec)
+    if not with_grain:
+        decode = [*decode, *verify.GRAIN_OFF]
+    return decode
+
+
+def batch_pair_command(
+    chain: Toolchain,
+    windows: Sequence[Window],
+    first: tuple[Path, bool, str, Sequence[float], float, float],
+    second: tuple[Path, bool, str, Sequence[float], float, float],
+    *,
+    software: bool = False,
+    plan: Layout | None = None,
+    methods: tuple[str | None, str | None] = (None, None),
+) -> list[str]:
+    """One ffmpeg decoding a batch of ``windows`` side by side, concatenated on
+    stdout as raw 10-bit 4:2:0. Hardware ``-init_hw_device`` options are lifted
+    once before the inputs so the batch shares a single device context."""
+    plan = plan or Layout((chain.ffmpeg,), 1, 1)
+    global_hw: list[str] = []
+    seen_hw: set[str] = set()
+    per_input_hw: list[list[str]] = []
+    for (path, with_grain, _, _, _, _), method in zip((first, second), methods, strict=True):
+        raw = _stream_decode_args(chain, path, with_grain, software, method)
+        gflags, iflags = verify.split_hw_flags(raw)
+        for i in range(0, len(gflags), 2):
+            spec = gflags[i + 1]
+            if spec not in seen_hw:
+                seen_hw.add(spec)
+                global_hw.extend((gflags[i], spec))
+        per_input_hw.append(iflags)
+
+    inputs: list[str] = []
+    graph: list[str] = []
+    for w_idx, window in enumerate(windows):
+        start = window.start
+        for s_idx, (path, _, pre, times, origin, margin) in enumerate((first, second)):
+            in_idx = 2 * w_idx + s_idx
+            seek_to = times[window.keyframe] if margin == 0.0 else times[start] - margin
+            seek = max(0.0, seek_to - origin + (0.0005 if margin == 0.0 else 0.0))
+            middle = (times[start - 1] + times[start]) / 2 if start > 0 else -1.0
+            inputs += [*per_input_hw[s_idx], "-threads", str(plan.threads),
+                       "-noaccurate_seek", "-ss", f"{seek:.4f}",
+                       "-copyts", "-i", str(path)]
+            filters = ([pre] if pre else []) + [
+                f"select=gte(t\\,{middle:.6f})",
+                f"trim=end_frame={window.frames * window.step}", *_every(window),
+                "settb=1/25", "setpts=N", "crop=trunc(iw/2)*2:trunc(ih/2)*2",
+                "format=yuv420p10le"]
+            graph.append(f"[{in_idx}:v]{','.join(filters)}[v{in_idx}]")
+        graph.append(f"[v{2 * w_idx}][v{2 * w_idx + 1}]hstack=inputs=2[p{w_idx}]")
+    if len(windows) == 1:
+        out_label = "[p0]"
+    else:
+        joined = "".join(f"[p{i}]" for i in range(len(windows)))
+        graph.append(f"{joined}concat=n={len(windows)}:v=1:a=0[out]")
+        out_label = "[out]"
+    return [*plan.prefix, "-hide_banner", "-nostats", "-v", "error", "-y",
+            *global_hw, *inputs,
+            "-filter_complex_threads", str(plan.threads), "-filter_complex", ";".join(graph),
+            "-map", out_label, "-fps_mode", "passthrough", "-f", "rawvideo",
+            "-pix_fmt", "yuv420p10le", "-"]
+
+
+def _group_windows(windows: Sequence[Window], processes: int) -> list[list[Window]]:
+    """Split ``windows`` into worker batches. Stepped windows run solo; short
+    windows (step == 1) are batched up to ``MAX_BATCH`` while keeping enough
+    batches to feed all ``processes`` workers."""
+    batches: list[list[Window]] = []
+    short = [w for w in windows if w.step == 1]
+    stepped = [w for w in windows if w.step != 1]
+    if short:
+        workers = max(1, processes)
+        size = min(MAX_BATCH, max(1, len(short) // workers)) if len(short) >= 2 * workers else 1
+        for i in range(0, len(short), size):
+            batches.append(short[i:i + size])
+    for w in stepped:
+        batches.append([w])
+    return batches
+
+
 def _planes(frame: np.ndarray, width: int,
             height: int) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """The two pictures of a side-by-side yuv420p10le frame, plane by plane."""
@@ -490,6 +585,22 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
     processes = min(processes, plan.processes)
     software = threading.Event()
     children = Children()
+    pools = (verify.decode_pool(chain, hardware[0][0], grain=hardware[0][1]),
+             verify.decode_pool(chain, hardware[1][0], grain=hardware[1][1]))
+
+    def _accumulate(raw: bytes, sums: texture.Sums,
+                    lows: tuple[list[np.ndarray], list[np.ndarray]]) -> None:
+        first, second = _planes(np.frombuffer(raw, dtype="<u2"), width, height)
+        plain_planes = second if source is not None else first
+        if source is not None:
+            lows[0].append(texture.low_pass(first[0]))
+            lows[1].append(texture.low_pass(second[0]))
+        blocks = texture.flat_blocks(plain_planes[0], first[0] if source is not None else None)
+        sums.add(texture.frame_sums(first if source is not None else None,
+                                    plain_planes,
+                                    second if grainy is not None else None,
+                                    blocks))
+        sums.frames += 1
 
     def one(window: Window) -> tuple[Window, texture.Sums | None]:
         if software.is_set():
@@ -527,17 +638,7 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
                     raw = child.stdout.read(frame_bytes)
                     if len(raw) < frame_bytes:
                         break
-                    first, second = _planes(np.frombuffer(raw, dtype="<u2"), width, height)
-                    plain_planes = second if source is not None else first
-                    if source is not None:
-                        lows[0].append(texture.low_pass(first[0]))
-                        lows[1].append(texture.low_pass(second[0]))
-                    blocks = texture.flat_blocks(plain_planes[0])
-                    sums.add(texture.frame_sums(first if source is not None else None,
-                                                plain_planes,
-                                                second if grainy is not None else None,
-                                                blocks))
-                    sums.frames += 1
+                    _accumulate(raw, sums, lows)
                 child.wait()
                 errors.seek(0)
                 err = errors.read()[-4000:].decode(errors="replace")
@@ -557,23 +658,96 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
             return window, None
         return window, sums
 
+    def run_batch(batch: list[Window]) -> list[tuple[Window, texture.Sums | None]]:
+        if len(batch) == 1:
+            return [one(batch[0])]
+        with pools[0].slot() as m0, pools[1].slot() as m1:
+            methods = (m0 or None, m1 or None) if not software.is_set() else (None, None)
+            argv = batch_pair_command(chain, batch, *pair, software=software.is_set(),
+                                      plan=plan, methods=methods)
+            if children.stopping.is_set():
+                raise CommandError(argv, -1, "stopped")
+            log.debug("exec batch(%d): %s", len(batch), shlex.join(argv))
+            expected = sum(w.frames for w in batch)
+            results: list[tuple[Window, texture.Sums | None]] = []
+            read_frames = 0
+            timed_out = threading.Event()
+            with tempfile.TemporaryFile() as errors, \
+                    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=errors, env=child_env(chain.bin_dirs)) as child:
+                children.add(child)
+
+                def expire() -> None:
+                    timed_out.set()
+                    child.kill()
+
+                timer = threading.Timer(sum(window_timeout(w) for w in batch), expire)
+                timer.start()
+                try:
+                    assert child.stdout is not None
+                    for window in batch:
+                        sums = texture.Sums.empty()
+                        lows: tuple[list[np.ndarray], list[np.ndarray]] = ([], [])
+                        for _ in range(window.frames):
+                            raw = child.stdout.read(frame_bytes)
+                            if len(raw) < frame_bytes:
+                                break
+                            _accumulate(raw, sums, lows)
+                            read_frames += 1
+                        if sums.frames < window.frames:
+                            break
+                        if source is not None and not texture.aligned(*lows):
+                            log.debug("calibration window at frame %d left out: its frames do "
+                                      "not line up with the encode's", window.start)
+                            results.append((window, None))
+                        else:
+                            results.append((window, sums))
+                    child.wait()
+                finally:
+                    timer.cancel()
+                    children.discard(child)
+            if child.returncode == 0 and read_frames == expected and len(results) == len(batch):
+                return results
+            if child.returncode < 0 and timed_out.is_set() \
+                    and not children.stopping.is_set() and not software.is_set():
+                software.set()
+                log.warning("  a batched grain measurement got stuck; using the software "
+                            "decoder from now on")
+            elif m0:
+                pools[0].disable(m0)
+            if m1 and child.returncode != 0:
+                pools[1].disable(m1)
+        # Fall back to single-window reads (with verify.with_fallback) so a
+        # short read or decoder quirk in one window never drops its neighbours.
+        fallback: list[tuple[Window, texture.Sums | None]] = []
+        for window in batch:
+            try:
+                fallback.append(one(window))
+            except CommandError as exc:
+                log.debug("a calibration window failed: %s", exc.stderr.strip()[-200:])
+        return fallback
+
     out: dict[int, texture.Sums] = {}
     kept: list[Window] = []
     done = 0
+    finished = 0
+    batches = _group_windows(windows, processes)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, processes)) as pool:
-        futures = [pool.submit(one, window) for window in windows]
+        futures = {pool.submit(run_batch, batch): len(batch) for batch in batches}
         try:
-            for finished, future in enumerate(concurrent.futures.as_completed(futures), 1):
+            for future in concurrent.futures.as_completed(futures):
+                finished += futures[future]
                 log_progress(label, finished, len(windows))
                 try:
-                    window, sums = future.result()
+                    batch_results = future.result()
                 except CommandError as exc:
                     log.debug("a calibration window failed: %s", exc.stderr.strip()[-200:])
                     continue
-                done += 1
-                if sums is not None:
-                    out.setdefault(window.scene, texture.Sums.empty()).add(sums)
-                    kept.append(window)
+                for window, sums in batch_results:
+                    done += 1
+                    if sums is not None:
+                        out.setdefault(window.scene, texture.Sums.empty()).add(sums)
+                        kept.append(window)
         except BaseException:
             children.stop(pool)
             raise

@@ -11,7 +11,7 @@ import math
 import os
 import shlex
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypeVar
 
@@ -329,7 +329,7 @@ def workers(
     return max(1, count)
 
 
-def build_command(
+def _svt_build_command(
     info: MediaInfo,
     output: Path,
     chain: Toolchain,
@@ -447,7 +447,7 @@ def scene_command(
     return argv
 
 
-def run_encode(
+def _svt_run_encode(
     argv: list[str], cfg: Config, chain: Toolchain, dry_run: bool = False,
     check: Callable[[], str | None] | None = None, keyframes: Path | None = None,
 ) -> str | None:
@@ -471,6 +471,112 @@ def run_encode(
     env = {KEYFRAMES_VARIABLE: str(keyframes)} if keyframes is not None else {}
     return run_watched(argv, check or (lambda: None), extra_path=[shim_dir, *chain.bin_dirs],
                        extra_env=env, redraw=True)
+
+
+# --- encoder backend registry and pre-encode filter hook --------------------
+
+
+@dataclass(frozen=True, slots=True)
+class EncoderBackend:
+    """Pluggable encoder backend so CPU (Av1an + SVT-AV1) and hardware encoders
+    (e.g. chunked av1_nvenc wrapped by the same post-encode grain pipeline)
+    share pipeline orchestration cleanly."""
+
+    name: str
+    build_command: Callable[
+        [MediaInfo, Path, Toolchain, Config, Path, str, Path | None], list[str]
+    ]
+    run_encode: Callable[..., str | None]
+    requires_av1an: bool = True
+
+
+BACKENDS: dict[str, EncoderBackend] = {}
+
+PreEncodeFilter = Callable[
+    [MediaInfo, Toolchain, Config, Path, str, bool], tuple[MediaInfo, str]
+]
+PRE_ENCODE_FILTERS: list[PreEncodeFilter] = []
+
+
+def register_backend(backend: EncoderBackend) -> None:
+    """Register an encoder backend and allow it in ``encode.backend`` config."""
+    from . import config as cfg_mod
+    BACKENDS[backend.name] = backend
+    cfg_mod.ENCODE_BACKENDS.add(backend.name)
+
+
+def get_backend(name: str) -> EncoderBackend:
+    """Look up a registered encoder backend by name."""
+    backend = BACKENDS.get(name)
+    if backend is None:
+        raise ValueError(f"unknown encoder backend {name!r}; registered: {sorted(BACKENDS)}")
+    return backend
+
+
+def registered_backends() -> tuple[str, ...]:
+    return tuple(sorted(BACKENDS))
+
+
+def register_prefilter(hook: PreEncodeFilter) -> None:
+    """Register a pre-encode filter hook (e.g. GPU Wiener grain scrubbing)."""
+    if hook not in PRE_ENCODE_FILTERS:
+        PRE_ENCODE_FILTERS.append(hook)
+
+
+def prepare_input(
+    info: MediaInfo,
+    chain: Toolchain,
+    cfg: Config,
+    work: Path,
+    denoise_filter: str = "",
+    *,
+    dry_run: bool = False,
+) -> tuple[MediaInfo, str]:
+    """Run registered pre-encode filter hooks on ``info`` before encoding.
+
+    Each hook receives ``(info, chain, cfg, work, denoise_filter, dry_run)`` and
+    returns ``(info_for_encoder, remaining_denoise_filter)``. By default (no
+    hooks) the source and CPU denoise filter pass straight through.
+    """
+    current_info, current_denoise = info, denoise_filter
+    for hook in PRE_ENCODE_FILTERS:
+        current_info, current_denoise = hook(
+            current_info, chain, cfg, work, current_denoise, dry_run,
+        )
+    return current_info, current_denoise
+
+
+def build_command(
+    info: MediaInfo,
+    output: Path,
+    chain: Toolchain,
+    cfg: Config,
+    temp_dir: Path,
+    denoise_filter: str = "",
+    scenes: Path | None = None,
+) -> list[str]:
+    """Build the encode command using the configured encoder backend."""
+    return get_backend(cfg.encode.backend).build_command(
+        info, output, chain, cfg, temp_dir, denoise_filter, scenes,
+    )
+
+
+def run_encode(
+    argv: list[str], cfg: Config, chain: Toolchain, dry_run: bool = False,
+    check: Callable[[], str | None] | None = None, keyframes: Path | None = None,
+) -> str | None:
+    """Run the encode using the configured encoder backend."""
+    return get_backend(cfg.encode.backend).run_encode(
+        argv, cfg, chain, dry_run=dry_run, check=check, keyframes=keyframes,
+    )
+
+
+register_backend(EncoderBackend(
+    name="svt-av1",
+    build_command=_svt_build_command,
+    run_encode=_svt_run_encode,
+    requires_av1an=True,
+))
 
 
 # More than this between the encode's length and the source video's is not

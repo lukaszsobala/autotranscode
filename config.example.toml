@@ -160,6 +160,9 @@ analysis = "sampled"
 # Denoise before the encode, for videos scoring below threshold_db; grain synthesis
 # puts the grain back. Grainy videos come out smaller and lose a little fine detail.
 denoise_before_encode = true
+# Encode short un-denoised excerpts at high CRF to tell real film grain apart from
+# cheap fine picture texture (fabric, wool, skin) before denoising. Off by default.
+fine_texture_probe = false
 denoise_filter = "hqdn3d"
 denoise_strength = "auto"    # "auto" picks from the measured score; or set e.g. "hqdn3d=1.4:1.0:6:6"
 

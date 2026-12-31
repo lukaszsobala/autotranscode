@@ -43,6 +43,10 @@ PROFILES: dict[str, dict[str, dict[str, Any]]] = {
 
 CHUNK_METHODS = {"auto", "hybrid", "lsmash", "ffms2", "bestsource", "select", "segment"}
 
+# Registered encoder backends. Additional backends (such as GPU encoders) can
+# register themselves via encode.register_backend(), which updates this set.
+ENCODE_BACKENDS: set[str] = {"svt-av1"}
+
 # Hardware decoders for the passes autotranscode runs itself (scene cuts, the
 # grain estimate and calibration, verify), in the order they are tried: Rockchip's
 # video engine, NVIDIA's NVDEC, Vulkan video (Intel, where ANV_DEBUG=video-decode
@@ -85,6 +89,9 @@ class Machine:
 
 @dataclass(slots=True)
 class Encode:
+    # Encoder backend: "svt-av1" uses Av1an + SVT-AV1 (default). Additional
+    # backends can be registered via encode.register_backend().
+    backend: str = "svt-av1"
     # Every setting below was judged at preset 4; see the rk3588 profile for how
     # the presets compare.
     preset: int = 4
@@ -239,6 +246,11 @@ class Grain:
     # almost no saving. On a 4K HDR film SVT-AV1 had discarded the grain itself and
     # it saved nothing (TECHNICAL.md, "Why film grain gets special treatment").
     denoise_before_encode: bool = True
+    # Encode short un-denoised excerpts at high CRF to separate expensive real
+    # film grain from cheap fine picture texture (fabric, wool, skin) before
+    # denoising. When noise compresses cheaply, pre-encode denoising is scaled
+    # back or skipped so fine texture is not smeared.
+    fine_texture_probe: bool = False
     # Measure the applied grain against the source's and rescale the table to
     # match. grav1synth's tables came out about 40% too strong on the test film.
     # Cheap: the table is rewritten into the finished stream in seconds, with no
@@ -567,6 +579,9 @@ def validate(cfg: Config) -> None:
     if cfg.machine.hardware_decode not in {"auto", "off", *HARDWARE_DECODERS}:
         raise ConfigError("machine.hardware_decode must be auto, off or one of "
                           + ", ".join(HARDWARE_DECODERS))
+    if cfg.encode.backend not in ENCODE_BACKENDS:
+        raise ConfigError("encode.backend must be one of "
+                          + ", ".join(sorted(ENCODE_BACKENDS)))
     if not -1 <= cfg.encode.preset <= 13:
         raise ConfigError("encode.preset must be between -1 and 13")
     if not 1 <= cfg.encode.crf <= 70:
