@@ -45,7 +45,10 @@ CHUNK_METHODS = {"auto", "hybrid", "lsmash", "ffms2", "bestsource", "select", "s
 
 # Registered encoder backends. Additional backends (such as GPU encoders) can
 # register themselves via encode.register_backend(), which updates this set.
-ENCODE_BACKENDS: set[str] = {"svt-av1"}
+ENCODE_BACKENDS: set[str] = {"svt-av1", "nvenc"}
+
+NVENC_PRESETS = {"p1", "p2", "p3", "p4", "p5", "p6", "p7"}
+GPU_SCRUB_MODES = {"off", "auto", "always"}
 
 # Hardware decoders for the passes autotranscode runs itself (scene cuts, the
 # grain estimate and calibration, verify), in the order they are tried: Rockchip's
@@ -89,9 +92,13 @@ class Machine:
 
 @dataclass(slots=True)
 class Encode:
-    # Encoder backend: "svt-av1" uses Av1an + SVT-AV1 (default). Additional
-    # backends can be registered via encode.register_backend().
+    # Encoder backend: "svt-av1" uses Av1an + SVT-AV1 (default); "nvenc" uses
+    # chunked NVIDIA av1_nvenc wrapped by the post-encode grain pipeline.
     backend: str = "svt-av1"
+    # NVIDIA av1_nvenc settings (used when backend = "nvenc").
+    nvenc_cq: int = 28          # 1-51 constant-quality target at 4K (scaled below)
+    nvenc_preset: str = "p7"    # p1 (fastest) .. p7 (highest quality)
+    nvenc_sessions: int = 2     # concurrent NVENC chunk sessions (1-8)
     # Every setting below was judged at preset 4; see the rk3588 profile for how
     # the presets compare.
     preset: int = 4
@@ -251,6 +258,11 @@ class Grain:
     # denoising. When noise compresses cheaply, pre-encode denoising is scaled
     # back or skipped so fine texture is not smeared.
     fine_texture_probe: bool = False
+    # CUDA Wiener film-grain scrubbing ahead of encoding:
+    # "off"    use CPU denoise_filter as usual (default)
+    # "auto"   inline GPU Wiener scrubbing ahead of av1_nvenc when denoising
+    # "always" use GPU Wiener scrubbing whenever CUDA + nvcc are available
+    gpu_scrub: str = "off"
     # Measure the applied grain against the source's and rescale the table to
     # match. grav1synth's tables came out about 40% too strong on the test film.
     # Cheap: the table is rewritten into the finished stream in seconds, with no
@@ -582,6 +594,15 @@ def validate(cfg: Config) -> None:
     if cfg.encode.backend not in ENCODE_BACKENDS:
         raise ConfigError("encode.backend must be one of "
                           + ", ".join(sorted(ENCODE_BACKENDS)))
+    if not 1 <= cfg.encode.nvenc_cq <= 51:
+        raise ConfigError("encode.nvenc_cq must be between 1 and 51")
+    if cfg.encode.nvenc_preset not in NVENC_PRESETS:
+        raise ConfigError("encode.nvenc_preset must be one of "
+                          + ", ".join(sorted(NVENC_PRESETS)))
+    if not 1 <= cfg.encode.nvenc_sessions <= 8:
+        raise ConfigError("encode.nvenc_sessions must be between 1 and 8")
+    if cfg.grain.gpu_scrub not in GPU_SCRUB_MODES:
+        raise ConfigError("grain.gpu_scrub must be off, auto or always")
     if not -1 <= cfg.encode.preset <= 13:
         raise ConfigError("encode.preset must be between -1 and 13")
     if not 1 <= cfg.encode.crf <= 70:

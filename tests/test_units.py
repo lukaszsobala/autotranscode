@@ -4028,9 +4028,11 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
         grain = dataclasses.asdict(self.cfg.grain)
         grain.update(samples=samples, sample_seconds=seconds)
         del grain["fine_texture_probe"]  # came later, and stays out of the digest while off
+        del grain["gpu_scrub"]           # came later, and stays out of the digest while off
         encoding = dataclasses.asdict(self.cfg.encode)
         del encoding["deinterlace"]   # came later, and stays out of the digest while off
         del encoding["backend"]       # came later, and stays out of the digest while svt-av1
+        del encoding["nvenc_cq"], encoding["nvenc_preset"], encoding["nvenc_sessions"]
         settings = {"encode": encoding, "grain": grain,
                     "audio": dataclasses.asdict(self.cfg.audio),
                     "svt_av1": self.chain.svtav1_version}

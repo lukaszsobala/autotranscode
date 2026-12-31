@@ -96,8 +96,11 @@ def _size_settings(cfg: Config, chain: Toolchain,
         del encoding["deinterlace"]
     if cfg.encode.backend == "svt-av1":
         del encoding["backend"]
+        del encoding["nvenc_cq"], encoding["nvenc_preset"], encoding["nvenc_sessions"]
     if not cfg.grain.fine_texture_probe:
         del grain["fine_texture_probe"]
+    if cfg.grain.gpu_scrub == "off":
+        del grain["gpu_scrub"]
     if not cfg.grain.denoise_before_encode:
         for name in GRAIN_SAMPLING:
             del grain[name]
@@ -862,6 +865,8 @@ def _grain_key(read: MediaInfo, chain: Toolchain, cfg: Config) -> str:
     del settings["keep_table"], settings["calibrate"]
     if not cfg.grain.fine_texture_probe:
         del settings["fine_texture_probe"]
+    if cfg.grain.gpu_scrub == "off":
+        del settings["gpu_scrub"]
     if cfg.grain.estimator == "svt":
         # SVT's estimate is an encode of the samples with the real encode's flags.
         settings["svt"] = [*encode.svt_params(read, cfg, chain),

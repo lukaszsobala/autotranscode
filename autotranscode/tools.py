@@ -509,19 +509,28 @@ def require(chain: Toolchain, cfg: Config) -> None:
     """Fail early and specifically, rather than deep inside a 10-hour encode."""
     problems: list[str] = []
 
-    if chain.av1an is None:
-        problems.append("av1an not found (see scripts/bootstrap.sh)")
-    if chain.svtav1encapp is None:
-        # Av1an drives the encoder binary directly, not through FFmpeg. This also
-        # matters for grain: --fgs-table is documented as available only through the
-        # SvtAv1Enc interface, so it is unreachable via ffmpeg -svtav1-params.
-        problems.append(
-            "SvtAv1EncApp not found; Av1an needs the standalone encoder binary "
-            "(having libsvtav1 inside ffmpeg is not sufficient). Put it on PATH or "
-            "set paths.svtav1encapp in the config."
-        )
-    if cfg.encode.concat == "mkvmerge" and chain.mkvmerge is None:
-        problems.append("mkvmerge not found (install mkvtoolnix) or set encode.concat='ffmpeg'")
+    if cfg.encode.backend == "nvenc":
+        if "av1_nvenc" not in chain.encoders:
+            problems.append(
+                "encode.backend='nvenc' requires an ffmpeg built with av1_nvenc "
+                "(and an NVIDIA Ada Lovelace / Blackwell GPU)"
+            )
+        if chain.mkvmerge is None:
+            problems.append("mkvmerge not found (install mkvtoolnix; required to join nvenc chunks)")
+    else:
+        if chain.av1an is None:
+            problems.append("av1an not found (see scripts/bootstrap.sh)")
+        if chain.svtav1encapp is None:
+            # Av1an drives the encoder binary directly, not through FFmpeg. This also
+            # matters for grain: --fgs-table is documented as available only through the
+            # SvtAv1Enc interface, so it is unreachable via ffmpeg -svtav1-params.
+            problems.append(
+                "SvtAv1EncApp not found; Av1an needs the standalone encoder binary "
+                "(having libsvtav1 inside ffmpeg is not sufficient). Put it on PATH or "
+                "set paths.svtav1encapp in the config."
+            )
+        if cfg.encode.concat == "mkvmerge" and chain.mkvmerge is None:
+            problems.append("mkvmerge not found (install mkvtoolnix) or set encode.concat='ffmpeg'")
     if cfg.grain.mode != "never" and chain.grav1synth is None:
         problems.append(
             "grav1synth not found but grain.mode != 'never' "
@@ -532,22 +541,23 @@ def require(chain: Toolchain, cfg: Config) -> None:
             "SvtFgEssential not found but grain.estimator = 'svtfg' "
             "(scripts/bootstrap.sh svtfg builds it, or set paths.svtfg)"
         )
-    if chain.svtav1encapp is not None:
+    if cfg.encode.backend != "nvenc" and chain.svtav1encapp is not None:
         problems += _missing_svt_options(chain, cfg)
     if cfg.dolby_vision.profile5 == "tonemap-sdr" and not chain.has_dovi_tonemap:
         problems.append(
             "dolby_vision.profile5='tonemap-sdr' needs an ffmpeg with the tonemapx "
             "filter (jellyfin-ffmpeg has it); set it back to 'skip' otherwise"
         )
-    method = cfg.encode.chunk_method
-    plugin = VAPOURSYNTH_CHUNK_METHODS.get(method)
-    if plugin and plugin not in chain.vapoursynth_plugins:
-        where = "VapourSynth" if chain.has_vapoursynth else "VapourSynth (vspipe not found)"
-        problems.append(
-            f"encode.chunk_method='{method}' needs {where} with the '{plugin}' plugin"
-            + (" (scripts/bootstrap.sh lsmash builds it)" if method == "lsmash" else "")
-            + "; 'auto' falls back to 'hybrid' without it"
-        )
+    if cfg.encode.backend != "nvenc":
+        method = cfg.encode.chunk_method
+        plugin = VAPOURSYNTH_CHUNK_METHODS.get(method)
+        if plugin and plugin not in chain.vapoursynth_plugins:
+            where = "VapourSynth" if chain.has_vapoursynth else "VapourSynth (vspipe not found)"
+            problems.append(
+                f"encode.chunk_method='{method}' needs {where} with the '{plugin}' plugin"
+                + (" (scripts/bootstrap.sh lsmash builds it)" if method == "lsmash" else "")
+                + "; 'auto' falls back to 'hybrid' without it"
+            )
 
     if problems:
         raise ToolError("missing prerequisites:\n  - " + "\n  - ".join(problems))

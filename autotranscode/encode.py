@@ -507,6 +507,8 @@ def register_backend(backend: EncoderBackend) -> None:
 
 def get_backend(name: str) -> EncoderBackend:
     """Look up a registered encoder backend by name."""
+    if name == "nvenc" and name not in BACKENDS:
+        from . import nvenc  # noqa: F401  (registers the nvenc backend)
     backend = BACKENDS.get(name)
     if backend is None:
         raise ValueError(f"unknown encoder backend {name!r}; registered: {sorted(BACKENDS)}")
@@ -514,6 +516,8 @@ def get_backend(name: str) -> EncoderBackend:
 
 
 def registered_backends() -> tuple[str, ...]:
+    if "nvenc" not in BACKENDS:
+        from . import nvenc  # noqa: F401
     return tuple(sorted(BACKENDS))
 
 
@@ -538,6 +542,9 @@ def prepare_input(
     returns ``(info_for_encoder, remaining_denoise_filter)``. By default (no
     hooks) the source and CPU denoise filter pass straight through.
     """
+    if cfg.grain.gpu_scrub != "off":
+        from . import grainscrub
+        register_prefilter(grainscrub.prefilter_hook)
     current_info, current_denoise = info, denoise_filter
     for hook in PRE_ENCODE_FILTERS:
         current_info, current_denoise = hook(

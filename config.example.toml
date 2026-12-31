@@ -60,6 +60,10 @@ work_dir = "~/.cache/autotranscode"
 state_file = "~/.cache/autotranscode/state.json"
 
 [encode]
+# backend = "svt-av1" # "svt-av1" (default) or "nvenc" (chunked NVIDIA av1_nvenc)
+# nvenc_cq = 28       # 1..51 constant-quality target at 4K (when backend = "nvenc")
+# nvenc_preset = "p7" # p1 (fastest) .. p7 (highest quality)
+# nvenc_sessions = 2  # concurrent NVENC chunk sessions (1..8)
 preset = 4          # SVT-AV1 preset, -1 (slowest) .. 13. Each step is ~1.5-2.2x speed.
 crf = 30            # 1..70, lower is better and bigger. The value for a 4K
                     # source, and the most any source gets (see below).
@@ -163,6 +167,10 @@ denoise_before_encode = true
 # Encode short un-denoised excerpts at high CRF to tell real film grain apart from
 # cheap fine picture texture (fabric, wool, skin) before denoising. Off by default.
 fine_texture_probe = false
+
+# CUDA Wiener film-grain scrubbing ahead of encoding: "off" (default, CPU
+# denoise_filter), "auto" (inline GPU scrub ahead of av1_nvenc), or "always".
+gpu_scrub = "off"
 denoise_filter = "hqdn3d"
 denoise_strength = "auto"    # "auto" picks from the measured score; or set e.g. "hqdn3d=1.4:1.0:6:6"
 
