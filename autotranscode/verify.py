@@ -408,10 +408,76 @@ def _same_as_software(chain: Toolchain, path: Path, method: str, video: _Video,
 
 
 _decoders: dict[tuple[str, Path, bool], str] = {}
+_all_decoders: dict[tuple[str, Path, bool], tuple[str, ...]] = {}
 # Decoders that failed a pass on a file where software then did not
 # (with_fallback): passed over for that file for the rest of the run.
 _passed_over: dict[tuple[str, Path, bool], set[str]] = {}
 _decoders_lock = threading.Lock()
+
+
+def split_hw_flags(flags: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split hardware decode flags into process-wide (``-init_hw_device``) and
+    per-input options so a multi-input ffmpeg batch initializes a hardware
+    device only once."""
+    global_flags: list[str] = []
+    input_flags: list[str] = []
+    i = 0
+    while i < len(flags):
+        if flags[i] == "-init_hw_device" and i + 1 < len(flags):
+            global_flags.extend((flags[i], flags[i + 1]))
+            i += 2
+        else:
+            input_flags.append(flags[i])
+            i += 1
+    return global_flags, input_flags
+
+
+def decode_flags(chain: Toolchain, method: str, codec: str = "") -> list[str]:
+    """Input decode flags for ``method``, or software decode args if empty."""
+    if method:
+        return hardware_args(method, codec)
+    return software_decode_args(chain, codec)
+
+
+def hardware_decoders(chain: Toolchain, path: Path, *, grain: bool = True) -> tuple[str, ...]:
+    """Every hardware decoder in ``chain.hardware_decode`` that matches software
+    on ``path``, in priority order. Used to feed parallel readers across
+    multiple decoders (for example NVIDIA NVDEC alongside Intel VA-API/QSV)."""
+    if not chain.hardware_decode:
+        return ()
+    video = _video(chain.ffprobe, path)
+    if video.codec not in HARDWARE_CODECS or not video.pix_fmt:
+        return ()
+    key = _decoder_key(chain, path, grain)
+    grain = key[2]
+    with _decoders_lock:
+        if key not in _all_decoders:
+            passed_over = _passed_over.get(key, set())
+            found: list[str] = []
+            for method in chain.hardware_decode:
+                if method in passed_over or not _has_decoder(chain, method, video, grain):
+                    continue
+                why = _same_as_software(chain, path, method, video, grain)
+                if not why:
+                    log.debug("  %s: decoded with %s%s, which matched software", path.name,
+                              method, "" if grain else " (grain off)")
+                    found.append(method)
+                else:
+                    (log.info if why.startswith("failed") else log.warning)(
+                        "  not decoding %s with %s: %s", path.name, method, why)
+            _all_decoders[key] = tuple(found)
+            if key not in _decoders:
+                _decoders[key] = found[0] if found else ""
+        return _all_decoders[key]
+
+
+def decode_pool(chain: Toolchain, path: Path, *, grain: bool = True,
+                slots: int | None = None):
+    """A ``DecodePool`` populated with every verified hardware decoder for ``path``."""
+    from .decodepool import SLOTS_PER_RUNG, DecodePool
+    per_rung = SLOTS_PER_RUNG if slots is None else slots
+    methods = hardware_decoders(chain, path, grain=grain)
+    return DecodePool([(m, per_rung) for m in methods])
 
 # with_fallback's retry, in the thread running it: decode_args then decodes every
 # file in software, with these options before it. None the rest of the time.
@@ -567,6 +633,7 @@ def with_fallback(chain: Toolchain, decodes: Sequence[tuple[Path, bool]],
             # Parts running at once all fail the same way: said by the first.
             news = any(_decoders.get(key) != "" for key in keys)
             _decoders.update(dict.fromkeys(keys, ""))
+            _all_decoders.update(dict.fromkeys(keys, ()))
         if news:
             names = sorted({path.name for path, _ in decodes})
             log.info("  %s %s errors (%s); decoding %s in software from now on, skipping "
@@ -591,6 +658,8 @@ def _pass_over(chain: Toolchain, path: Path, grain: bool, method: str,
         passed_over.add(method)
         if _decoders.get(key) == method:
             del _decoders[key]
+        if key in _all_decoders:
+            _all_decoders[key] = tuple(m for m in _all_decoders[key] if m != method)
     log.warning("  the hardware decoder %s failed on %s (%s); trying another decoder for "
                 "this file", method, path.name, _reason(failure))
 

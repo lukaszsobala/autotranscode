@@ -200,6 +200,9 @@ class MediaInfo:
     audio: list[Stream] = field(default_factory=list)
     subtitles: list[Stream] = field(default_factory=list)
     attachments: int = 0   # fonts for ASS subtitles, mostly
+    # Preprocessing stages already baked into `path` by a pre-encode filter hook
+    # (e.g. "deinterlace", "dovi_tonemap") so downstream builders do not repeat them.
+    preprocessed_filters: tuple[str, ...] = ()
 
     @property
     def interlaced(self) -> bool:

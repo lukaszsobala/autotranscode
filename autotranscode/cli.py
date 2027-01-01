@@ -537,6 +537,13 @@ def cmd_estimate(inputs: list[Path], cfg: config.Config, chain: tools.Toolchain)
     Each result is kept in the ledger. `run` works through a library in the same
     order and skips the files heading below the minimum savings.
     """
+    if cfg.encode.backend != "svt-av1":
+        log.error(
+            "estimate does not yet support encode.backend = %r "
+            "(only 'svt-av1' sample estimation is implemented)",
+            cfg.encode.backend,
+        )
+        return 1
     ledger = Ledger(cfg.state_path)
     sources, _ = pipeline.leave_out_outputs(pipeline.discover(inputs, cfg), ledger)
     if not sources:

@@ -187,6 +187,11 @@ def _encode_sample(
 
 def estimate(info: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> Estimate:
     """Sample `info` and report what a full encode would probably do."""
+    if cfg.encode.backend != "svt-av1":
+        raise ValueError(
+            f"estimate does not yet support encode.backend = {cfg.encode.backend!r} "
+            "(only 'svt-av1' sample estimation is implemented)"
+        )
     crf = encode.effective_crf(info, cfg)
     work.mkdir(parents=True, exist_ok=True)   # the grain probe writes its logs here
 

@@ -98,7 +98,8 @@ def _options(params: str) -> dict[str, str]:
 
 def check(
     argv: list[str], info: MediaInfo, read: MediaInfo, cfg: Config, work: Path,
-    *, ask: Ask | None = None,
+    *, ask: Ask | None = None, backend: str = "svt-av1", av1an: bool = True,
+    settings: dict[str, str] | None = None,
 ) -> tuple[list[str], str | None]:
     """Make what an earlier run left fit this encode, and say how to run it.
 
@@ -109,12 +110,14 @@ def check(
     """
     temp = work / "av1an"
     saved = work / FINGERPRINT
+    current_flags = flags(argv) if av1an else dict(settings or {})
     now = {"source": [info.size_bytes, info.duration], "read": str(read.path),
-           "flags": flags(argv)}
+           "backend": backend, "flags": current_flags}
     earlier = fingerprint(work)
     whole = finished(work)
+    has_chunks = av1an and (temp / "chunks.json").is_file()
 
-    if not whole and not (temp / "chunks.json").is_file():
+    if not whole and not has_chunks:
         # Nothing cut yet, so nothing to keep. A scene list is kept apart.
         _save(saved, now)
         return argv, None
@@ -128,27 +131,43 @@ def check(
     if earlier.get("source") != now["source"]:
         log.warning("  the source has changed since its encode started; starting it again")
         return _restart(argv, temp, saved, now, keep_index=False)
+    earlier_backend = str(earlier.get("backend") or "svt-av1")
     before = dict(earlier.get("flags") or {})
     was_read = str(earlier.get("read") or "")
-    if (not whole and was_read and was_read != now["read"] and not Path(was_read).exists()
-            and before.get("-m", now["flags"]["-m"]) in READS_SOURCE):
+    if (av1an and not whole and was_read and was_read != now["read"] and not Path(was_read).exists()
+            and before.get("-m", now["flags"].get("-m", "")) in READS_SOURCE):
         log.warning("  the encode was reading %s, which is gone; starting it again", was_read)
         return _restart(argv, temp, saved, now, keep_index=False)
 
     # Av1an goes on reading the file it started with: its own script names it.
-    now["read"] = was_read or now["read"]
-    differences = changes(before, now["flags"])
+    if av1an:
+        now["read"] = was_read or now["read"]
+    differences: list[str] = []
+    if earlier_backend != backend:
+        differences.append(f"backend: {earlier_backend} -> {backend}")
+    elif av1an:
+        differences = changes(before, now["flags"])
+    else:
+        for key in dict.fromkeys([*before, *now["flags"]]):
+            if before.get(key) != now["flags"].get(key):
+                differences.append(
+                    f"{key}: {before.get(key) or '(none)'} -> {now['flags'].get(key) or '(none)'}"
+                )
     if not differences:
         _save(saved, {**now, "finished": earlier["finished"]} if whole else now)
         return argv, None
-    if earlier.get("continuing") == now["flags"]:
+    continuing_token: object = (
+        now["flags"] if (av1an and earlier_backend == backend)
+        else {"backend": backend, "flags": now["flags"]}
+    )
+    if earlier.get("continuing") == continuing_token:
         log.info("  finishing with the settings it started with, as chosen before")
-        return with_flags(argv, before), None
+        return (with_flags(argv, before) if (av1an and earlier_backend == backend) else argv), None
 
-    done, total = progress(temp)
+    done, total = progress(temp) if av1an else (0, 0)
     if not whole and not done:
         log.info("  settings changed before any chunk finished; starting with the new ones")
-        return _restart(argv, temp, saved, now, keep_index=True)
+        return _restart(argv, temp, saved, now, keep_index=av1an)
 
     state = "all of it encoded" if whole else f"{done} of {total} chunks done"
     choice = cfg.library.on_changed_settings
@@ -163,13 +182,13 @@ def check(
 
     if choice == "restart":
         log.info("  starting again with the new settings")
-        return _restart(argv, temp, saved, now, keep_index=True)
+        return _restart(argv, temp, saved, now, keep_index=av1an)
     if choice == "continue":
         log.info("  finishing with the settings it started with; the new ones apply to "
                  "the next files")
         # Remembered, so that a stop and a rerun with the same settings do not ask again.
-        _save(saved, {**earlier, "read": now["read"], "continuing": now["flags"]})
-        return with_flags(argv, before), None
+        _save(saved, {**earlier, "read": now["read"], "continuing": continuing_token})
+        return (with_flags(argv, before) if (av1an and earlier_backend == backend) else argv), None
     log.info("  leaving it for now; what is encoded is kept")
     return argv, "settings changed mid-encode; left for now"
 
