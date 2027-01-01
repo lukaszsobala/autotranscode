@@ -13,11 +13,14 @@ hardware-speed AV1 encodes with source-accurate AV1 film grain.
 
 from __future__ import annotations
 
+import bisect
 import concurrent.futures
 import json
 import logging
 import os
+import re
 import shlex
+import signal
 import subprocess
 import threading
 from collections.abc import Callable
@@ -28,7 +31,7 @@ from . import encode, grainscrub, probe, scenes, verify
 from .config import Config
 from .probe import MediaInfo
 from .tools import Toolchain
-from .util import CommandError, child_env, run
+from .util import CommandError, child_env, digest, run
 
 log = logging.getLogger("autotranscode")
 
@@ -164,9 +167,7 @@ def should_gpu_scrub(cfg: Config, denoise_filter: str) -> bool:
     if mode == "always":
         return True
     if mode == "auto":
-        return bool(denoise_filter) or (
-            cfg.grain.mode != "never" and cfg.grain.denoise_before_encode
-        )
+        return bool(denoise_filter)
     return False
 
 
@@ -201,6 +202,7 @@ def chunk_command(
         read_cmd = [
             chain.ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y",
             *hw_decode,
+            "-seek_timestamp", "1",
             "-ss", f"{start_time:.6f}",
             "-i", str(info.path),
             "-map", "0:v:0", "-an", "-sn", "-dn",
@@ -225,6 +227,7 @@ def chunk_command(
     return [
         chain.ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y",
         *hw_decode,
+        "-seek_timestamp", "1",
         "-ss", f"{start_time:.6f}",
         "-i", str(info.path),
         "-map", "0:v:0", "-an", "-sn", "-dn",
@@ -285,6 +288,109 @@ def _concat_chunks(chunk_files: list[Path], output: Path, chain: Toolchain) -> N
     run(argv)
 
 
+def _write_json_atomic(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    part.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(part, path)
+
+
+def _detect_scenes_ffmpeg(
+    source: Path, chain: Toolchain, times: list[float], out_path: Path | None = None,
+) -> list[int]:
+    """Backend-independent scene cut detection via FFmpeg's ``scdet`` filter.
+
+    Used when Av1an/VapourSynth scene detection did not produce a scene list.
+    Returns sorted frame indices starting with 0, and writes an Av1an-compatible
+    ``scenes.json`` to ``out_path`` when given.
+    """
+    total_frames = len(times)
+    if total_frames <= 0 or not chain.ffmpeg:
+        return [0]
+    argv = [
+        chain.ffmpeg, "-nostdin", "-hide_banner", "-v", "info",
+        "-i", str(source),
+        "-an", "-sn", "-dn",
+        "-vf", "scdet=threshold=10",
+        "-f", "null", "-",
+    ]
+    try:
+        done = subprocess.run(
+            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            errors="replace", env=child_env(chain.bin_dirs), check=False,
+        )
+    except OSError:
+        return [0]
+    if done.returncode != 0:
+        return [0]
+    starts = {0}
+    for match in re.finditer(r"lavfi\.scd\.time:\s*([0-9]+(?:\.[0-9]+)?)", done.stderr):
+        t = float(match.group(1))
+        idx = bisect.bisect_left(times, t)
+        if 0 < idx < total_frames:
+            starts.add(idx)
+    ordered = sorted(starts)
+    if out_path is not None:
+        bounds = [
+            {"start_frame": s, "end_frame": e, "zone_overrides": None}
+            for s, e in zip(ordered, [*ordered[1:], total_frames], strict=True)
+        ]
+        _write_json_atomic(out_path, {
+            "frames": total_frames,
+            "scenes": bounds,
+            "split_scenes": bounds,
+        })
+    return ordered
+
+
+def _terminate_proc(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name != "nt":
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _plan_fingerprint(
+    info: MediaInfo,
+    chunks: list[Chunk],
+    cfg: Config,
+    denoise: str,
+    scrub_binary: Path | None,
+    scrub_level: int,
+) -> str:
+    return digest({
+        "source": [info.size_bytes, info.duration],
+        "chunks": [[c.start, c.end] for c in chunks],
+        "cq": nvenc_cq(info, cfg),
+        "preset": cfg.encode.nvenc_preset,
+        "denoise": denoise,
+        "scrub": scrub_binary.name if scrub_binary is not None else "",
+        "scrub_level": scrub_level if scrub_binary is not None else 0,
+        "deinterlace": encode.deinterlace_filter(info, cfg),
+        "dovi_tonemap": encode.dovi_tonemap_filter(info, cfg),
+        "color": list(color_args(info, cfg)),
+    })
+
+
 def run_encode(
     argv: list[str],
     cfg: Config,
@@ -318,11 +424,10 @@ def run_encode(
     if total_frames <= 0:
         raise CommandError(argv, 1, f"no video frames found in {source}")
 
-    scene_starts = (
-        scenes.starts(scenes_file)
-        if scenes_file is not None and scenes_file.is_file()
-        else [0]
-    )
+    if scenes_file is not None and scenes_file.is_file():
+        scene_starts = scenes.starts(scenes_file)
+    else:
+        scene_starts = _detect_scenes_ffmpeg(source, chain, times, out_path=scenes_file)
     sessions = max(1, cfg.encode.nvenc_sessions)
     chunks = plan_chunks(scene_starts, total_frames, sessions=sessions)
 
@@ -340,12 +445,59 @@ def run_encode(
 
     chunks_dir = temp_dir / "chunks"
     chunks_dir.mkdir(parents=True, exist_ok=True)
+    plan_file = chunks_dir / "plan.json"
+    plan_sig = _plan_fingerprint(info, chunks, cfg, denoise, scrub_binary, scrub_level)
+    try:
+        saved_sig = json.loads(plan_file.read_text(encoding="utf-8")).get("fingerprint")
+    except (OSError, ValueError, AttributeError):
+        saved_sig = None
+    if saved_sig != plan_sig:
+        for stale in chunks_dir.glob("*.mkv*"):
+            stale.unlink(missing_ok=True)
+        _write_json_atomic(plan_file, {"fingerprint": plan_sig})
+
+    # Publish chunk layout and completion state in Av1an's format so SavingWatch
+    # and ProgressLog can project final size and stop early when savings fall short.
+    _write_json_atomic(temp_dir / "scenes.json", {
+        "frames": total_frames,
+        "split_scenes": [
+            {"start_frame": c.start, "end_frame": c.end} for c in chunks
+        ],
+    })
+    done_lock = threading.Lock()
+    done_entries: dict[str, dict[str, int]] = {}
+    for c in chunks:
+        existing = chunks_dir / f"{c.index:05d}.mkv"
+        if existing.is_file() and existing.stat().st_size > 0:
+            done_entries[str(c.index)] = {
+                "frames": c.frames,
+                "size_bytes": existing.stat().st_size,
+            }
+    _write_json_atomic(temp_dir / "done.json", {
+        "frames": total_frames,
+        "done": done_entries,
+    })
+
     log.info("encoding with av1_nvenc (%d chunk(s), %d session(s), cq %d, preset %s)",
              len(chunks), sessions, nvenc_cq(info, cfg), cfg.encode.nvenc_preset)
 
     stop_reason: list[str] = []
     stop_event = threading.Event()
     env = child_env(chain.bin_dirs)
+    active_lock = threading.Lock()
+    active_procs: set[subprocess.Popen[str]] = set()
+
+    def record_done(chunk: Chunk, path: Path) -> None:
+        size = path.stat().st_size
+        with done_lock:
+            done_entries[str(chunk.index)] = {
+                "frames": chunk.frames,
+                "size_bytes": size,
+            }
+            _write_json_atomic(temp_dir / "done.json", {
+                "frames": total_frames,
+                "done": dict(done_entries),
+            })
 
     def encode_one(chunk: Chunk) -> Path:
         final = chunks_dir / f"{chunk.index:05d}.mkv"
@@ -362,26 +514,56 @@ def run_encode(
             use_cuda_decode=use_cuda_decode,
         )
         log.debug("exec nvenc chunk %d/%d: %s", chunk.index + 1, len(chunks), shlex.join(cmd))
-        done = subprocess.run(
-            cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            errors="replace", env=env, check=False,
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, errors="replace", env=env,
+            start_new_session=(os.name != "nt"),
         )
-        if done.returncode != 0 or not part.is_file() or not part.stat().st_size:
+        with active_lock:
+            active_procs.add(proc)
+        try:
+            _, stderr = proc.communicate()
+        finally:
+            with active_lock:
+                active_procs.discard(proc)
+        if stop_event.is_set():
             part.unlink(missing_ok=True)
-            raise CommandError(cmd, done.returncode or 1, done.stderr[-2000:])
+            return final
+        if proc.returncode != 0 or not part.is_file() or not part.stat().st_size:
+            part.unlink(missing_ok=True)
+            raise CommandError(cmd, proc.returncode or 1, (stderr or "")[-2000:])
         os.replace(part, final)
+        record_done(chunk, final)
         return final
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=sessions) as pool:
-        futures = {pool.submit(encode_one, c): c for c in chunks}
+    def stop_all() -> None:
+        stop_event.set()
+        with active_lock:
+            procs = list(active_procs)
+        for p in procs:
+            _terminate_proc(p)
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=sessions)
+    futures = {pool.submit(encode_one, c): c for c in chunks}
+    try:
         for done_count, fut in enumerate(concurrent.futures.as_completed(futures), 1):
             fut.result()
             if check is not None and not stop_event.is_set():
                 if why := check():
                     stop_reason.append(why)
-                    stop_event.set()
+                    stop_all()
+                    for pending in futures:
+                        pending.cancel()
+                    break
             if done_count % max(1, len(chunks) // 10) == 0 or done_count == len(chunks):
                 log.info("  av1_nvenc: %d/%d chunks", done_count, len(chunks))
+    except BaseException:
+        stop_all()
+        for pending in futures:
+            pending.cancel()
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
     if stop_reason:
         return stop_reason[0]

@@ -208,39 +208,143 @@ class TestNvencCommands(unittest.TestCase):
             work = Path(tmp)
             out = work / "encoded.mkv"
             temp_dir = work / "nvenc-temp"
-            temp_dir.mkdir()
+            chunks_dir = temp_dir / "chunks"
+            chunks_dir.mkdir(parents=True)
 
-            # Pre-create chunk 0 to verify resume skips already-encoded chunks.
-            (temp_dir / "chunk_00000.mkv").write_bytes(b"existing-chunk-0")
+            fake_times = [i / 24.0 for i in range(4800)]
+            chunks = nvenc.plan_chunks([0], len(fake_times), sessions=cfg.encode.nvenc_sessions)
+            plan_sig = nvenc._plan_fingerprint(info, chunks, cfg, "", None, 10)
+            (chunks_dir / "plan.json").write_text(
+                f'{{"fingerprint": "{plan_sig}"}}', encoding="utf-8",
+            )
+            # Pre-create chunk 0 at the real cache path to verify resume skips it.
+            cached_chunk0 = chunks_dir / "00000.mkv"
+            cached_chunk0.write_bytes(b"existing-chunk-0")
 
             encoded_paths: list[str] = []
+            concat_inputs: list[bytes] = []
+
+            class FakePopen:
+                def __init__(self, cmd, **kwargs):
+                    target = Path(cmd[-1])
+                    target.write_bytes(b"chunk-data")
+                    encoded_paths.append(target.name)
+                    self.returncode = 0
+
+                def communicate(self):
+                    return ("", "")
+
+                def poll(self):
+                    return 0
 
             def fake_run(cmd, **kwargs):
                 if cmd[0] == chain.mkvmerge:
                     out_idx = cmd.index("-o") + 1
+                    inputs = [Path(tok) for tok in cmd[out_idx + 1:] if tok != "+"]
+                    concat_inputs.extend(p.read_bytes() for p in inputs)
                     Path(cmd[out_idx]).write_bytes(b"concatenated-mkv")
                     return subprocess.CompletedProcess(cmd, 0, "", "")
-                target = Path(cmd[-1])
-                target.write_bytes(b"chunk-data")
-                encoded_paths.append(target.name)
                 return subprocess.CompletedProcess(cmd, 0, "", "")
 
             argv = nvenc.build_command(info, out, chain, cfg, temp_dir)
-            fake_times = [i / 24.0 for i in range(4800)]
 
             with mock.patch.object(nvenc, "av1_nvenc_available", return_value=(True, "")), \
+                 mock.patch.object(nvenc, "_detect_scenes_ffmpeg", return_value=[0]), \
                  mock.patch("autotranscode.probe.probe", return_value=info), \
                  mock.patch("autotranscode.encode.frame_times", return_value=fake_times), \
                  mock.patch("autotranscode.verify.hardware_decoder", return_value=None), \
-                 mock.patch("subprocess.run", side_effect=fake_run), \
+                 mock.patch("subprocess.Popen", side_effect=FakePopen), \
                  mock.patch("autotranscode.nvenc.run", side_effect=fake_run):
                 nvenc.run_encode(argv, cfg, chain)
 
             self.assertTrue(out.is_file())
             self.assertEqual(out.read_bytes(), b"concatenated-mkv")
             # Chunk 0 was resumed; remaining chunks were encoded.
-            self.assertNotIn("chunk_00000.mkv", encoded_paths)
+            self.assertNotIn("00000.mkv.part", encoded_paths)
             self.assertGreater(len(encoded_paths), 0)
+            self.assertEqual(concat_inputs[0], b"existing-chunk-0")
+            # Completion metadata is consumable by SavingWatch.
+            from autotranscode import watch
+            total, finished = watch.finished_chunks(temp_dir)
+            self.assertEqual(total, len(fake_times))
+            self.assertEqual(len(finished), len(chunks))
+
+    def test_should_gpu_scrub_honors_empty_denoise_in_auto_mode(self) -> None:
+        cfg = config.Config()
+        cfg.grain.gpu_scrub = "auto"
+        cfg.grain.mode = "auto"
+        cfg.grain.denoise_before_encode = True
+        self.assertFalse(nvenc.should_gpu_scrub(cfg, ""))
+        self.assertTrue(nvenc.should_gpu_scrub(cfg, "hqdn3d=1.4:1.0:6:6"))
+        cfg.grain.gpu_scrub = "always"
+        self.assertTrue(nvenc.should_gpu_scrub(cfg, ""))
+
+    def test_chunk_command_uses_absolute_seek_timestamp(self) -> None:
+        info = _fake_info()
+        chain = _fake_chain()
+        cfg = config.Config()
+        cfg.encode.backend = "nvenc"
+        chunk = nvenc.Chunk(0, 0, 240)
+        direct = nvenc.chunk_command(info, chunk, 5.0, Path("/work/00000.mkv"), chain, cfg)
+        self.assertIn("-seek_timestamp", direct)
+        self.assertEqual(direct[direct.index("-seek_timestamp") + 1], "1")
+        scrub = nvenc.chunk_command(
+            info, chunk, 5.0, Path("/work/00000.mkv"), chain, cfg,
+            scrub_binary=Path("/cache/grainscrub"), scrub_level=10,
+        )
+        self.assertIn("-seek_timestamp 1 -ss 5.000000", scrub[2])
+
+    def test_grainscrub_prefilter_avoids_double_deinterlace_and_atomic_publish(self) -> None:
+        from dataclasses import replace
+        info = replace(_fake_info(), field_order="tt")
+        chain = _fake_chain()
+        cfg = config.Config()
+        cfg.encode.backend = "svt-av1"
+        cfg.grain.gpu_scrub = "always"
+        cfg.encode.deinterlace = "auto"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            # Stale partial file must not be reused.
+            (work / "scrubbed.mkv").write_bytes(b"partial")
+
+            def fake_subproc(cmd, **kwargs):
+                # Write to the .part path mentioned at the end of the pipeline.
+                line = cmd[2]
+                part_token = line.rsplit(" ", 1)[-1].strip("'\"")
+                Path(part_token).write_bytes(b"scrubbed-ffv1")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(grainscrub, "ready", return_value=Path("/cache/grainscrub-abc")), \
+                 mock.patch("autotranscode.verify.hardware_decoder", return_value=None), \
+                 mock.patch("subprocess.run", side_effect=fake_subproc):
+                out_info, out_denoise = grainscrub.prefilter_hook(
+                    info, chain, cfg, work, "hqdn3d=1.4:1.0:6:6", dry_run=False,
+                )
+
+            self.assertEqual(out_denoise, "")
+            self.assertTrue(out_info.path.name.startswith("scrubbed-"))
+            self.assertIn("deinterlace", out_info.preprocessed_filters)
+            self.assertEqual(encode.deinterlace_filter(out_info, cfg), "")
+
+    def test_tools_require_retains_svt_for_svt_grain_estimator_on_nvenc(self) -> None:
+        from dataclasses import replace
+        cfg = config.Config()
+        cfg.encode.backend = "nvenc"
+        cfg.grain.mode = "auto"
+        cfg.grain.estimator = "svt"
+        chain = replace(_fake_chain(), svtav1encapp=None)
+        with self.assertRaises(tools.ToolError) as ctx:
+            tools.require(chain, cfg)
+        self.assertIn("SvtAv1EncApp", str(ctx.exception))
+
+    def test_estimate_rejects_nvenc_backend(self) -> None:
+        from autotranscode import estimate
+        cfg = config.Config()
+        cfg.encode.backend = "nvenc"
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                estimate.estimate(_fake_info(), _fake_chain(), cfg, Path(tmp))
 
 
 class TestConfigAndTools(unittest.TestCase):

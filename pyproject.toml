@@ -23,7 +23,8 @@ version = { attr = "autotranscode.__version__" }
 [tool.setuptools.package-data]
 # The toolchain this version was tested with; see autotranscode/versions.py.
 # grain_seeds.json: seeds scored against repeating grain (scripts/grain_seeds.py).
-autotranscode = ["toolchain.toml", "grain_seeds.json"]
+# grainscrub.cu: CUDA Wiener grain scrubber compiled on demand via nvcc.
+autotranscode = ["toolchain.toml", "grain_seeds.json", "grainscrub.cu"]
 
 [tool.ruff]
 line-length = 100

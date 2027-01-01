@@ -52,6 +52,8 @@ def dovi_tonemap_filter(info: MediaInfo, cfg: Config) -> str:
     profile 5 to HDR10 -- so this trades HDR away to make the file playable at
     all, which is why it is opt-in.
     """
+    if "dovi_tonemap" in info.preprocessed_filters:
+        return ""
     if info.base_layer != "none" or cfg.dolby_vision.profile5 != "tonemap-sdr":
         return ""
     dv = cfg.dolby_vision
@@ -102,6 +104,8 @@ def deinterlace_filter(info: MediaInfo, cfg: Config) -> str:
     VapourSynth pipe, where bwdif would then take every frame as progressive and
     top field first. Hence deint=all, and tff / bff to force the order.
     """
+    if "deinterlace" in info.preprocessed_filters:
+        return ""
     mode = cfg.encode.deinterlace
     if mode == "off":
         return ""

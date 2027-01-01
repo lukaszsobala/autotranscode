@@ -943,13 +943,14 @@ def _keyframes_file(read: MediaInfo, chain: Toolchain, cfg: Config, work: Path) 
 
 def _encode(argv: list[str], read: MediaInfo, work: Path, chain: Toolchain, cfg: Config,
             scene_list: Path) -> str | None:
-    """Find the scenes and run Av1an, from its finished chunks if it has any. The
-    reason it was stopped early, if it was (watch.SavingWatch)."""
+    """Find the scenes and run the encoder backend, from its finished chunks if it
+    has any. Returns the reason it was stopped early, if it was (watch.SavingWatch)."""
     (work / resume.ENCODED).unlink(missing_ok=True)
     scenes.detect(read, chain, cfg, work, scene_list)
-    saving = (watch.SavingWatch(read, cfg, chain, work / "av1an", scene_list)
+    watch_scenes = scene_list if encode.get_backend(cfg.encode.backend).requires_av1an else None
+    saving = (watch.SavingWatch(read, cfg, chain, work / "av1an", watch_scenes)
               if cfg.output.check_saving_after_percent > 0 else None)
-    hourly = (watch.ProgressLog(work / "av1an", scene_list, saving)
+    hourly = (watch.ProgressLog(work / "av1an", watch_scenes, saving)
               if watch.ProgressLog.wanted(sys.stderr) else None)
     try:
         return encode.run_encode(argv, cfg, chain, check=watch.checks(hourly, saving),

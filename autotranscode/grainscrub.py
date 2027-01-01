@@ -193,18 +193,36 @@ def prefilter_hook(
     from dataclasses import replace
 
     from . import encode, verify
+    from .util import digest
 
-    scrubbed = work / "scrubbed.mkv"
+    level = level_for_denoise(denoise_filter)
+    deint = encode.deinterlace_filter(info, cfg)
+    tonemap = encode.dovi_tonemap_filter(info, cfg)
+    pre = [f for f in (deint, tonemap) if f]
+    consumed = tuple(dict.fromkeys([
+        *info.preprocessed_filters,
+        *(["deinterlace"] if deint else []),
+        *(["dovi_tonemap"] if tonemap else []),
+    ]))
+
+    cache_key = digest({
+        "source": [str(info.path), info.size_bytes, info.duration],
+        "level": level,
+        "pre": pre,
+        "scrubber": binary.name,
+    })
+    scrubbed = work / f"scrubbed-{cache_key}.mkv"
+    for old in work.glob("scrubbed*.mkv*"):
+        if old != scrubbed:
+            old.unlink(missing_ok=True)
+
     if not scrubbed.is_file() or not scrubbed.stat().st_size:
-        level = level_for_denoise(denoise_filter)
+        part = scrubbed.with_name(scrubbed.name + ".part")
+        part.unlink(missing_ok=True)
         use_cuda = (
             cfg.machine.hardware_decode != "off"
             and verify.hardware_decoder(chain, info.path, grain=True) == "cuda"
         )
-        pre = [f for f in (
-            encode.deinterlace_filter(info, cfg),
-            encode.dovi_tonemap_filter(info, cfg),
-        ) if f]
         use_p010 = use_cuda and not pre
         fmt = P010_FORMAT if use_p010 else PIXEL_FORMAT
         read_cmd = [
@@ -221,7 +239,7 @@ def prefilter_hook(
             *READ_ARGS,
             "-map", "0:v:0",
             "-c:v", "ffv1", "-level", "3", "-g", "1",
-            str(scrubbed),
+            "-f", "matroska", str(part),
         ]
         cmd = pipeline_argv(
             binary, level, read_cmd, encode_cmd,
@@ -232,9 +250,10 @@ def prefilter_hook(
             cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
             errors="replace", env=child_env(chain.bin_dirs), check=False,
         )
-        if done.returncode != 0 or not scrubbed.is_file() or not scrubbed.stat().st_size:
-            scrubbed.unlink(missing_ok=True)
+        if done.returncode != 0 or not part.is_file() or not part.stat().st_size:
+            part.unlink(missing_ok=True)
             log.warning("  GPU grainscrub failed (%s); falling back to CPU denoise",
                         done.stderr.strip()[-200:])
             return info, denoise_filter
-    return replace(info, path=scrubbed), ""
+        os.replace(part, scrubbed)
+    return replace(info, path=scrubbed, preprocessed_filters=consumed), ""

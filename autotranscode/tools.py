@@ -536,6 +536,12 @@ def require(chain: Toolchain, cfg: Config) -> None:
             "grav1synth not found but grain.mode != 'never' "
             "(cargo install grav1synth, or set grain.mode='never')"
         )
+    if (cfg.grain.mode != "never" and cfg.grain.estimator == "svt"
+            and cfg.encode.backend == "nvenc" and chain.svtav1encapp is None):
+        problems.append(
+            "SvtAv1EncApp not found; grain.estimator='svt' requires SvtAv1EncApp "
+            "even when encode.backend='nvenc'."
+        )
     if cfg.grain.mode != "never" and cfg.grain.estimator == "svtfg" and chain.svtfg is None:
         problems.append(
             "SvtFgEssential not found but grain.estimator = 'svtfg' "
