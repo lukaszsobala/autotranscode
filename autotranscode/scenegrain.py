@@ -662,7 +662,7 @@ def measure_flat(chain: Toolchain, windows: Sequence[Window], stream: Stream, ba
         if len(batch) == 1:
             return [one(batch[0])]
         with pools[0].slot() as m0, pools[1].slot() as m1:
-            methods = (m0 or None, m1 or None) if not software.is_set() else (None, None)
+            methods = (m0, m1) if not software.is_set() else (None, None)
             argv = batch_pair_command(chain, batch, *pair, software=software.is_set(),
                                       plan=plan, methods=methods)
             if children.stopping.is_set():

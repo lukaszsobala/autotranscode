@@ -16,6 +16,7 @@ import logging
 import statistics
 import subprocess
 import tempfile
+import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -35,6 +36,9 @@ PLACES = tuple(0.08 + 0.06 * step for step in range(15))
 
 # One second of 24 fps film.
 FRAMES = 24
+# Per-excerpt deadline so a stalled hardware decoder cannot hang the probe
+# and block software fallback.
+EXCERPT_TIMEOUT = 60.0
 
 # High CRF and fast preset with explicit flags so different SVT-AV1 builds stay
 # comparable.
@@ -105,25 +109,47 @@ def cost(
 
     pool = as_pool(decode)
     env = child_env(chain.bin_dirs)
+    fps = info.fps if info.fps > 0 else float(FRAMES)
 
     def one(index_place: tuple[int, float]) -> float:
         idx, place = index_place
         start = info.duration * place
         with pool.slot() as method:
-            hw = verify.decode_flags(chain, method) if method else ()
-            bits = _encode_excerpt(info.path, start, chain, env, hw, first, idx)
-            if hw and not bits:
+            hw = verify.decode_flags(chain, method, info.codec) if method else ()
+            bps = _encode_excerpt(info.path, start, chain, env, hw, first, idx, fps=fps)
+            if hw and not bps:
                 pool.disable(method)
-                bits = _encode_excerpt(info.path, start, chain, env, (), first, idx)
-            return bits
+                bps = _encode_excerpt(info.path, start, chain, env, (), first, idx, fps=fps)
+            return bps
 
     workers = max(1, min(lanes, len(PLACES)))
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        found = [bits for bits in executor.map(one, enumerate(PLACES)) if bits]
+        found = [bps for bps in executor.map(one, enumerate(PLACES)) if bps]
 
     if len(found) * 2 <= len(PLACES):
         return None
     return statistics.median(found) * REFERENCE_PIXELS / (info.width * info.height) / 1e6
+
+
+def _ivf_frame_count(path: Path) -> int:
+    """Count encoded frames in an IVF file, or 0 if not a valid IVF stream."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return 0
+    if len(data) < 32 or data[:4] != b"DKIF":
+        return 0
+    offset = 32
+    count = 0
+    while offset + 12 <= len(data):
+        frame_size = int.from_bytes(data[offset:offset + 4], "little")
+        offset += 12 + frame_size
+        if offset > len(data):
+            break
+        count += 1
+    if count > 0:
+        return count
+    return int.from_bytes(data[24:28], "little")
 
 
 def _encode_excerpt(
@@ -134,9 +160,12 @@ def _encode_excerpt(
     hw_flags: Sequence[str],
     first: str,
     index: int,
+    *,
+    fps: float = float(FRAMES),
+    timeout: float = EXCERPT_TIMEOUT,
 ) -> float:
     """Encode ``FRAMES`` starting at ``start`` seconds via ffmpeg -> SvtAv1EncApp
-    and return the resulting IVF size in bits, or 0.0 on failure."""
+    and return the resulting bitrate in bits per second, or 0.0 on failure."""
     filters = ",".join(part for part in (first, "format=yuv420p10le") if part)
     decode_cmd = [
         chain.ffmpeg, "-nostdin", "-hide_banner", "-v", "error",
@@ -157,21 +186,58 @@ def _encode_excerpt(
             "--preset", str(PROBE_PRESET), "--crf", str(PROBE_CRF),
             *SVT_ARGS,
         ]
+        timed_out = threading.Event()
+        dec: subprocess.Popen[bytes] | None = None
+        enc: subprocess.Popen[bytes] | None = None
+
+        def expire() -> None:
+            timed_out.set()
+            for proc in (dec, enc):
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
+        timer = threading.Timer(timeout, expire)
         try:
-            with subprocess.Popen(
+            dec = subprocess.Popen(
                 decode_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, env=env,
-            ) as dec:
-                enc = subprocess.run(
-                    encode_cmd, stdin=dec.stdout, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, env=env, check=False,
-                )
-                if dec.stdout is not None:
-                    dec.stdout.close()
-                dec.wait()
+            )
+            enc = subprocess.Popen(
+                encode_cmd, stdin=dec.stdout, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, env=env,
+            )
+            if dec.stdout is not None:
+                dec.stdout.close()
+            timer.start()
+            enc.wait()
+            dec.wait()
         except OSError:
+            for proc in (dec, enc):
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait()
+                    except OSError:
+                        pass
             return 0.0
-        if enc.returncode != 0 or not ivf.is_file():
+        finally:
+            timer.cancel()
+            for proc in (dec, enc):
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait()
+                    except OSError:
+                        pass
+
+        if timed_out.is_set() or dec.returncode != 0 or enc.returncode != 0 or not ivf.is_file():
             return 0.0
         size = ivf.stat().st_size
-        return 8.0 * size if size > 0 else 0.0
+        if size <= 0:
+            return 0.0
+        encoded_frames = _ivf_frame_count(ivf) or FRAMES
+        duration = encoded_frames / (fps if fps > 0 else float(FRAMES))
+        return (8.0 * size) / duration if duration > 0 else 0.0

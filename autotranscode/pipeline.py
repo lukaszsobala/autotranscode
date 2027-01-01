@@ -1014,12 +1014,20 @@ def _transcode(
             denoise=denoise,
         )
 
+    # First: validate source, backend, and settings before reusing chunks or a
+    # completed encode. Pass `encode_read` (the input the encoder actually reads)
+    # while keeping `info` as the original source identity.
+    backend_settings = (
+        None if backend.requires_av1an
+        else {"denoise": denoise, "settings": settings_key(cfg, chain)}
+    )
+    argv, postponed = resume.check(
+        argv, info, encode_read, cfg, work,
+        backend=backend.name, av1an=backend.requires_av1an, settings=backend_settings,
+    )
+    if postponed:
+        raise Postponed(postponed)
     if backend.requires_av1an:
-        # First: a changed source discards the chunks, and the scene list must not
-        # then be taken over from them.
-        argv, postponed = resume.check(argv, info, read, cfg, work)
-        if postponed:
-            raise Postponed(postponed)
         # From the command: a film finished with the settings it was started with may be
         # denoised where these would not, or the other way round.
         filters = resume.flags(argv)["-f"]

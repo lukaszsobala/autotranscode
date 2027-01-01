@@ -216,6 +216,94 @@ class TestFineTextureProbe(unittest.TestCase):
         self.assertAlmostEqual(report.noise_cost_mbps or 0.0, 5.2, places=2)
         self.assertIn("5.2 Mbit/s@4K", report.describe())
 
+    def test_grav1synth_skips_grain_route_when_probe_drops_denoise(self):
+        cfg = config.Config()
+        cfg.grain.estimator = "grav1synth"
+        cfg.grain.samples = 1
+        cfg.grain.fine_texture_probe = True
+        info = make_info()
+        chain = make_chain()
+
+        def fake_run(argv, **kwargs):
+            for part in argv:
+                if "stats_file=" in part:
+                    path = Path(part.split("stats_file=", 1)[1].split(",")[0])
+                    path.write_text("n:1 psnr_avg:39.00\n", encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             unittest.mock.patch.object(grain, "run", side_effect=fake_run), \
+             unittest.mock.patch.object(finetexture, "cost", return_value=5.2), \
+             unittest.mock.patch.object(verify, "decode_pool", return_value=decodepool.DecodePool()):
+            report = grain.measure(info, chain, cfg, Path(tmp))
+            self.assertFalse(report.grainy)
+            self.assertEqual(report.denoise_filter, "")
+            self.assertIsNone(grain.build_table(info, chain, cfg, report, Path(tmp)))
+
+    def test_finetexture_cost_passes_codec_and_scales_by_fps(self):
+        info60 = make_info(codec="hevc", width=3840, height=2160, fps=60.0)
+        chain = make_chain()
+        seen_codecs: list[str] = []
+
+        def fake_flags(ch, method, codec=""):
+            seen_codecs.append(codec)
+            return ["-c:v", f"{codec}_qsv"]
+
+        def fake_excerpt(source, start, ch, env, hw, first, idx, *, fps=24.0, timeout=60.0):
+            # 4 Mbit over 24 frames at 60 fps = 0.4 s -> 10 Mbit/s.
+            return 4_000_000.0 / (finetexture.FRAMES / fps)
+
+        with unittest.mock.patch.object(verify, "decode_flags", side_effect=fake_flags), \
+             unittest.mock.patch.object(finetexture, "_encode_excerpt", side_effect=fake_excerpt):
+            mbps = finetexture.cost(info60, chain, decode="qsv", lanes=1)
+
+        self.assertTrue(seen_codecs and all(c == "hevc" for c in seen_codecs))
+        self.assertAlmostEqual(mbps or 0.0, 10.0, places=3)
+
+    def test_encode_excerpt_rejects_failed_decoder(self):
+        chain = make_chain()
+
+        class FakeProc:
+            def __init__(self, rc: int, ivf_path: Path | None = None):
+                self.returncode = rc
+                self.stdout = unittest.mock.MagicMock()
+                if ivf_path is not None:
+                    ivf_path.write_bytes(b"DKIF" + b"\x00" * 100)
+
+            def wait(self):
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                pass
+
+        calls = 0
+
+        def fake_popen(argv, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return FakeProc(rc=1)
+            ivf = Path(argv[argv.index("-b") + 1])
+            return FakeProc(rc=0, ivf_path=ivf)
+
+        with unittest.mock.patch("subprocess.Popen", side_effect=fake_popen):
+            bps = finetexture._encode_excerpt(
+                Path("/film.mkv"), 10.0, chain, {}, (), "", 0, fps=24.0,
+            )
+        self.assertEqual(bps, 0.0)
+
+    def test_stream_decode_args_preserves_explicit_software_empty_method(self):
+        chain = make_chain()
+        with unittest.mock.patch.object(verify, "decode_args") as mock_auto, \
+             unittest.mock.patch.object(verify, "_video", return_value=verify._Video("h264", "yuv420p", 10.0)), \
+             unittest.mock.patch.object(verify, "decode_flags", return_value=[]) as mock_flags:
+            args = scenegrain._stream_decode_args(chain, Path("/s.mkv"), True, False, "")
+        self.assertEqual(args, [])
+        mock_auto.assert_not_called()
+        mock_flags.assert_called_once_with(chain, "", "h264")
+
 
 class TestEncoderBackendArchitecture(unittest.TestCase):
 
@@ -279,6 +367,54 @@ class TestEncoderBackendArchitecture(unittest.TestCase):
             config.ENCODE_BACKENDS.discard("test-gpu")
             if fake_hook in encode.PRE_ENCODE_FILTERS:
                 encode.PRE_ENCODE_FILTERS.remove(fake_hook)
+
+    def test_resume_check_tracks_non_av1an_backend_and_source_replacement(self):
+        from autotranscode import resume
+
+        cfg = config.Config()
+        cfg.library.on_changed_settings = "restart"
+        info1 = make_info(size_bytes=1000, duration=100.0)
+        info2 = make_info(size_bytes=2000, duration=100.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            encoded = work / resume.ENCODED
+            # First run: non-Av1an backend writes fingerprint so finish() persists.
+            _, postponed = resume.check(
+                ["nvenc"], info1, info1, cfg, work,
+                backend="nvenc", av1an=False, settings={"denoise": ""},
+            )
+            self.assertIsNone(postponed)
+            encoded.write_bytes(b"encoded-bytes")
+            resume.finish(work)
+            self.assertTrue(resume.finished(work))
+
+            # Same source + same backend + same settings -> keeps finished encode.
+            _, postponed = resume.check(
+                ["nvenc"], info1, info1, cfg, work,
+                backend="nvenc", av1an=False, settings={"denoise": ""},
+            )
+            self.assertIsNone(postponed)
+            self.assertTrue(resume.finished(work))
+
+            # Source replaced -> invalidates finished encode.
+            _, postponed = resume.check(
+                ["nvenc"], info2, info2, cfg, work,
+                backend="nvenc", av1an=False, settings={"denoise": ""},
+            )
+            self.assertIsNone(postponed)
+            self.assertFalse(resume.finished(work))
+
+            # Completed SVT encode invalidated when switching to non-Av1an with restart.
+            encoded.write_bytes(b"svt-bytes")
+            resume.check(["av1an", "-v", "--crf 24"], info1, info1, cfg, work, backend="svt-av1", av1an=True)
+            resume.finish(work)
+            self.assertTrue(resume.finished(work))
+            _, postponed = resume.check(
+                ["nvenc"], info1, info1, cfg, work,
+                backend="nvenc", av1an=False, settings={"denoise": ""},
+            )
+            self.assertIsNone(postponed)
+            self.assertFalse(resume.finished(work))
 
 
 if __name__ == "__main__":

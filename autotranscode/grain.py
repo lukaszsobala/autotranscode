@@ -227,6 +227,8 @@ def measure(info: MediaInfo, chain: Toolchain, cfg: Config, work: Path) -> Grain
         )
         if noise_cost is not None:
             denoise = _scale_denoise(denoise, finetexture.keep_ratio(noise_cost))
+            if not denoise and cfg.grain.estimator == "grav1synth":
+                grainy = False
 
     return GrainReport(
         mean_psnr=mean,
@@ -451,6 +453,9 @@ def build_table(
             return None
     if report is None:
         raise ValueError("the grav1synth estimator needs the grain probe's report")
+    if not report.denoise_filter:
+        log.info("grain analysis skipped: no denoise filter selected for grav1synth diff")
+        return None
 
     if cfg.grain.analysis == "full":
         times = [0.0]
