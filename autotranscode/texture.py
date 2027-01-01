@@ -529,16 +529,51 @@ def flatness(base_y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.sqrt(np.maximum(variance, 0.0)), mean
 
 
-def flat_blocks(base_y: np.ndarray) -> list[tuple[int, int]]:
-    """Top-left corners of the flattest luma blocks within LUMA_RANGE."""
+FLAT_BANDS = 8
+
+
+def flat_blocks(base_y: np.ndarray,
+                source_y: np.ndarray | None = None) -> list[tuple[int, int]]:
+    """Top-left corners of the flattest luma blocks within LUMA_RANGE.
+
+    Selection is stratified across ``FLAT_BANDS`` brightness bands so shadows,
+    midtones, and highlights are represented fairly instead of one band
+    dominating the global quantile. When ``source_y`` is given, usable blocks
+    in a band whose encode spread stays within the source's own grain RMS in
+    that band's flattest blocks are kept too: without that, uneven film grain
+    biases the pick toward quieter patches and under-measures lost grain.
+    """
     if base_y.shape[0] < BLOCK or base_y.shape[1] < BLOCK:
         return []
     spread, mean = flatness(base_y)
     ok = (mean > LUMA_RANGE[0]) & (mean < LUMA_RANGE[1]) & (spread <= FLAT_LIMIT)
     if not ok.any():
         return []
-    cut = np.quantile(spread[ok], FLAT_SHARE)
-    picks = np.argwhere(ok & (spread <= cut))
+
+    had: np.ndarray | None = None
+    if source_y is not None and source_y.shape == base_y.shape:
+        diff_spread, _ = flatness(source_y.astype(np.float32) - base_y.astype(np.float32))
+        had = diff_spread * diff_spread
+
+    lo, hi = LUMA_RANGE
+    edges = np.linspace(lo, hi, FLAT_BANDS + 1)
+    chosen = np.zeros_like(ok)
+    for b in range(FLAT_BANDS):
+        if b < FLAT_BANDS - 1:
+            band = ok & (mean >= edges[b]) & (mean < edges[b + 1])
+        else:
+            band = ok & (mean >= edges[b]) & (mean <= edges[b + 1])
+        if not band.any():
+            continue
+        cut = float(np.quantile(spread[band], FLAT_SHARE))
+        flattest = band & (spread <= cut)
+        if had is not None and flattest.any():
+            grain_rms = float(np.sqrt(max(0.0, float(had[flattest].mean()))))
+            chosen |= band & (spread <= max(cut, grain_rms))
+        else:
+            chosen |= flattest
+
+    picks = np.argwhere(chosen)
     return [(int(r) * BLOCK, int(c) * BLOCK) for r, c in picks]
 
 

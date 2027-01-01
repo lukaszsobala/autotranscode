@@ -94,6 +94,10 @@ def _size_settings(cfg: Config, chain: Toolchain,
     if cfg.encode.deinterlace == "off":
         # Left out while off, so that the setting's arrival kept every estimate.
         del encoding["deinterlace"]
+    if cfg.encode.backend == "svt-av1":
+        del encoding["backend"]
+    if not cfg.grain.fine_texture_probe:
+        del grain["fine_texture_probe"]
     if not cfg.grain.denoise_before_encode:
         for name in GRAIN_SAMPLING:
             del grain[name]
@@ -856,6 +860,8 @@ def _grain_key(read: MediaInfo, chain: Toolchain, cfg: Config) -> str:
     settings = asdict(cfg.grain)
     # Both act on the finished encode, after the table is made.
     del settings["keep_table"], settings["calibrate"]
+    if not cfg.grain.fine_texture_probe:
+        del settings["fine_texture_probe"]
     if cfg.grain.estimator == "svt":
         # SVT's estimate is an encode of the samples with the real encode's flags.
         settings["svt"] = [*encode.svt_params(read, cfg, chain),
@@ -992,7 +998,13 @@ def _transcode(
 
     encoded = work / resume.ENCODED
     scene_list = scenes.path(read, chain, cfg, work)
-    argv = encode.build_command(read, encoded, chain, cfg, work / "av1an", denoise, scene_list)
+    backend = encode.get_backend(cfg.encode.backend)
+    encode_read, denoise = encode.prepare_input(
+        read, chain, cfg, work, denoise, dry_run=dry_run,
+    )
+    argv = encode.build_command(
+        encode_read, encoded, chain, cfg, work / "av1an", denoise, scene_list,
+    )
     if dry_run:
         encode.run_encode(argv, cfg, chain, dry_run=True)
         return Record(
@@ -1002,20 +1014,31 @@ def _transcode(
             denoise=denoise,
         )
 
-    # First: a changed source discards the chunks, and the scene list must not
-    # then be taken over from them.
-    argv, postponed = resume.check(argv, info, read, cfg, work)
+    # First: validate source, backend, and settings before reusing chunks or a
+    # completed encode. Pass `encode_read` (the input the encoder actually reads)
+    # while keeping `info` as the original source identity.
+    backend_settings = (
+        None if backend.requires_av1an
+        else {"denoise": denoise, "settings": settings_key(cfg, chain)}
+    )
+    argv, postponed = resume.check(
+        argv, info, encode_read, cfg, work,
+        backend=backend.name, av1an=backend.requires_av1an, settings=backend_settings,
+    )
     if postponed:
         raise Postponed(postponed)
-    # From the command: a film finished with the settings it was started with may be
-    # denoised where these would not, or the other way round.
-    filters = resume.flags(argv)["-f"]
-    denoise = encode.denoise_in(filters)
-    # For the grain steps after the encode, which compare it with the source.
-    # Calibration may otherwise judge that the encode kept enough texture and add no
-    # grain, which a denoised encode never has. Only there: the ledger's settings
-    # key comes from `cfg`.
-    grain_cfg = encode.as_filtered(cfg, filters)
+    if backend.requires_av1an:
+        # From the command: a film finished with the settings it was started with may be
+        # denoised where these would not, or the other way round.
+        filters = resume.flags(argv)["-f"]
+        denoise = encode.denoise_in(filters)
+        # For the grain steps after the encode, which compare it with the source.
+        # Calibration may otherwise judge that the encode kept enough texture and add no
+        # grain, which a denoised encode never has. Only there: the ledger's settings
+        # key comes from `cfg`.
+        grain_cfg = encode.as_filtered(cfg, filters)
+    else:
+        grain_cfg = cfg
     if denoise:
         grain_cfg = replace(grain_cfg, grain=replace(cfg.grain, mode="always"))
         if cfg.grain.mode == "never":

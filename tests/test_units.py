@@ -4027,8 +4027,10 @@ class TestEstimatesSteerTheRun(unittest.TestCase):
         # Exactly what size_key and settings_key wrote until then.
         grain = dataclasses.asdict(self.cfg.grain)
         grain.update(samples=samples, sample_seconds=seconds)
+        del grain["fine_texture_probe"]  # came later, and stays out of the digest while off
         encoding = dataclasses.asdict(self.cfg.encode)
         del encoding["deinterlace"]   # came later, and stays out of the digest while off
+        del encoding["backend"]       # came later, and stays out of the digest while svt-av1
         settings = {"encode": encoding, "grain": grain,
                     "audio": dataclasses.asdict(self.cfg.audio),
                     "svt_av1": self.chain.svtav1_version}
